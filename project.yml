@@ -11,7 +11,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: RawLog
-        CFBundleShortVersionString: "2.0"
+        CFBundleShortVersionString: "2.1"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
@@ -30,8 +30,22 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Support/BridgingHeader.h
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  RawLogUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/UI]
+    dependencies:
+      - target: RawLog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.rawlog.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
   RawLog:
     build:
       targets:
         RawLog: all
+        RawLogUITests: [test]
+    test:
+      targets: [RawLogUITests]

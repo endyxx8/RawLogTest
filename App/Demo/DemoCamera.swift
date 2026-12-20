@@ -71,7 +71,9 @@ final class DemoCamera {
         }
         CVPixelBufferUnlockBaseAddress(pixels, [])
         buffer = pixels
-        metadata = ["{DNG}": [
+        metadata = ["{TIFF}": ["Make": "Apple", "Model": "iPhone Simulator"],
+                    "{Exif}": ["LensModel": "Simulator 6.86mm f/1.78", "FocalLenIn35mmFilm": 24],
+                    "{DNG}": [
             "BlackLevel": [2048, 2048, 2048, 2048], "WhiteLevel": 16383,
             "AsShotNeutral": [neutral.x, neutral.y, neutral.z],
             "ColorMatrix1": n, "ColorMatrix2": n,

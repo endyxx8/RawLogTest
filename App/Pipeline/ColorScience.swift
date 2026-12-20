@@ -7,6 +7,7 @@ enum LogTarget: String, CaseIterable, Identifiable, Codable {
     case appleLog = "Apple Log"
 
     var id: String { rawValue }
+    var fileTag: String { rawValue.filter { $0 != " " } }
 
     /// Primární barvy R, G, B (souřadnice xy). Bílá je vždy D65.
     var primaries: (SIMD2<Double>, SIMD2<Double>, SIMD2<Double>) {

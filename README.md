@@ -11,6 +11,8 @@ Potřebuje iOS 17.2 nebo novější. Značku Apple Log 2 umí do souboru zapsat 
 3. V iPhonu potvrď důvěru v **Nastavení > Obecné > VPN a správa zařízení**.
 4. Zapni **Nastavení > Soukromí a zabezpečení > Režim pro vývojáře**. Telefon se restartuje.
 
+Novou verzi nainstaluj přes starou, nastavení i klipy zůstanou.
+
 S bezplatným Apple ID je potřeba aplikaci po 7 dnech nainstalovat znovu. Starou předtím nemaž, smazaly by se i klipy v ní.
 
 ## První spuštění
@@ -35,13 +37,15 @@ Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze 
 | Lupa | Třikrát zvětší střed náhledu |
 | Náhled | Rec.709, Log, vlastní LUT, nebo běžný obraz kamery. Také false color a histogram |
 
+Lištu s nastavením zavřeš křížkem, klepnutím do obrazu nebo spuštěním záznamu. Podržením prstu na mřížce, výřezu nebo zebře ji otevřeš znovu.
+
 Mřížka, výřez ani LUT se do záznamu nezapisují. Nahrávat jde i tlačítky hlasitosti.
 
 Barvy ve false color: zelená je střední šedá, růžová světlá pleť, oranžová méně než ½ EV pod přepalem, červená přepal, modrá hluboké stíny, fialová ztracené stíny.
 
 ## Klipy
 
-Klipy se ukládají do galerie v aplikaci. Tlačítkem **Uložit do Fotek** zkopíruješ jeden, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
+Klipy se ukládají do galerie v aplikaci, kde je u každého vidět log, kodek a rozlišení přečtené ze souboru. Log je i v názvu souboru. Tlačítkem **Uložit do Fotek** zkopíruješ jeden, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
 
 ## Co aplikace neumí
 

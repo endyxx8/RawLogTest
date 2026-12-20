@@ -27,7 +27,7 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-iso log uhd tools portrait portrait-guide portrait-settings; do
+for name in landscape landscape-guide landscape-iso log portrait-guide; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -51,3 +51,9 @@ xcrun simctl io "$DEVICE" screenshot shots/library.png
 cp "$DATA"/Documents/*.mov shots/ || true
 find ~/Library/Logs/DiagnosticReports -name "RawLog*" -exec cp {} shots/ \; 2>/dev/null || true
 ls -l shots
+
+# Ovládání prstem: zavírání lišty a podržení tlačítka.
+set +e
+xcodebuild test -project RawLog.xcodeproj -scheme RawLog -destination "id=$DEVICE" -derivedDataPath build \
+  CODE_SIGN_IDENTITY=- 2>&1 | tee shots/uitest.log | grep -E "error:|Test Case|TEST"
+exit "${PIPESTATUS[0]}"

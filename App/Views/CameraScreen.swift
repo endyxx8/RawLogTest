@@ -49,6 +49,9 @@ struct CameraScreen: View {
         .defersSystemGestures(on: .all)
         .sheet(isPresented: $showSettings) { SettingsView(engine: engine) }
         .sheet(isPresented: $showLibrary) { LibraryView(engine: engine) }
+        .onChange(of: engine.isRecording) { _, recording in
+            if recording { closePanel() }
+        }
         .onAppear {
             engine.start()
             #if targetEnvironment(simulator)
@@ -77,6 +80,8 @@ struct CameraScreen: View {
             let showsCamera = engine.settings.monitor == .camera && !engine.isRecording
             let covered = Double(size.width * engine.settings.frame.scale) / Double(engine.rawSize.width)
 
+            // Klepnutí vedle obrazu zavře lištu stejně jako klepnutí do něj.
+            Color.clear.contentShape(Rectangle()).onTapGesture { closePanel() }
             ZStack {
                 PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered)
                     .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
@@ -147,6 +152,8 @@ struct CameraScreen: View {
     }
 
     private func tapFocus(_ point: CGPoint, width: Double, height: Double) {
+        // S otevřenou lištou první klepnutí jen zavírá, ať se omylem nepřeostří.
+        guard panel == nil else { return closePanel() }
         guard engine.phase == .ready else { return }
         let u = point.x / width, v = point.y / height
         let turned: CGPoint
@@ -333,13 +340,19 @@ struct CameraScreen: View {
     }
 
     @ViewBuilder private var toolButtons: some View {
-        ToolButton("Mřížka", icon: "grid", on: engine.settings.grid) { engine.settings.grid.toggle() }
-        ToolButton("Výřez", icon: "rectangle.center.inset.filled", on: engine.settings.guide) {
+        ToolButton("Mřížka", icon: "grid", on: engine.settings.grid, hold: { open(.view) }) { engine.settings.grid.toggle() }
+        ToolButton("Výřez", icon: "rectangle.center.inset.filled", on: engine.settings.guide, hold: {
+            engine.settings.guide = true
+            open(.guide)
+        }) {
+            // S otevřenou lištou se jen zavře a výřez zůstane zapnutý.
+            if panel == .guide { return closePanel() }
             engine.settings.guide.toggle()
-            panel = engine.settings.guide ? .guide : (panel == .guide ? nil : panel)
+            if engine.settings.guide { open(.guide) }
         }
         ToolButton("Vodováha", icon: "level", on: engine.settings.level) { engine.settings.level.toggle() }
-        ToolButton("Zebra", icon: "circle.lefthalf.striped.horizontal", on: engine.settings.zebra) {
+        ToolButton("Zebra", icon: "circle.lefthalf.striped.horizontal", on: engine.settings.zebra,
+                   hold: { open(.view) }) {
             engine.settings.zebra.toggle()
             if engine.settings.zebra { engine.needsRawMonitor() }
         }
@@ -355,7 +368,15 @@ struct CameraScreen: View {
     }
 
     private func toggle(_ next: Panel) {
-        withAnimation(.easeOut(duration: 0.15)) { panel = panel == next ? nil : next }
+        panel == next ? closePanel() : open(next)
+    }
+
+    private func open(_ next: Panel) {
+        withAnimation(.easeOut(duration: 0.15)) { panel = next }
+    }
+
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.15)) { panel = nil }
     }
 
     private var lensPicker: some View {
@@ -403,7 +424,7 @@ struct CameraScreen: View {
 
     @ViewBuilder private var openPanel: some View {
         if let panel {
-            Group {
+            HStack(alignment: .top, spacing: 8) {
                 switch panel {
                 case .shutter: ShutterPanel(engine: engine)
                 case .iso: ISOPanel(engine: engine)
@@ -412,6 +433,15 @@ struct CameraScreen: View {
                 case .guide: GuidePanel(settings: $engine.settings)
                 case .view: ViewPanel(engine: engine)
                 }
+                Button { closePanel() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.tile, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Zavřít lištu")
             }
             .padding(10)
             .frame(maxWidth: 480)

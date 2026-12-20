@@ -555,6 +555,7 @@ final class CameraEngine: NSObject, ObservableObject {
             try await PHPhotoLibrary.shared().performChanges {
                 let options = PHAssetResourceCreationOptions()
                 options.shouldMoveFile = move
+                options.originalFilename = url.lastPathComponent
                 PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
             }
             return (true, "Klip uložen do Fotek")
@@ -707,9 +708,13 @@ final class CameraEngine: NSObject, ObservableObject {
             take.notes.append("  \(key) = \(text.prefix(220))")
         }
         let recorder = try ClipRecorder(
-            url: Self.folder.appendingPathComponent("RawLog_\(Self.stamp()).mov"), codec: s.codec,
+            // Název je ve Fotkách vidět vždycky, proto je v něm i křivka.
+            url: Self.folder.appendingPathComponent("RawLog_\(Self.stamp())_\(s.profile.fileTag).mov"), codec: s.codec,
             target: s.profile, width: width, height: height, rate: s.rate, megabits: s.megabits,
-            rotation: take.rotation, audioSettings: take.audioSettings)
+            rotation: take.rotation,
+            details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
+                + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"),
+            audioSettings: take.audioSettings)
         take.recorder = recorder
         writing.async { self.audioTarget = recorder }
     }

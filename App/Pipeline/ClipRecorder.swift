@@ -128,6 +128,87 @@ enum LogTags {
     }
 }
 
+/// Údaje o telefonu a záznamu, které ukazují Fotky a střihové programy.
+struct ClipDetails {
+    var make: String?
+    var model: String?
+    var lens: String?
+    var focalLength35: Int?
+    var summary: String
+
+    init(photo: [String: Any], summary: String) {
+        let tiff = photo["{TIFF}"] as? [String: Any], exif = photo["{Exif}"] as? [String: Any]
+        make = tiff?["Make"] as? String
+        model = tiff?["Model"] as? String
+        lens = exif?["LensModel"] as? String
+        focalLength35 = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.intValue
+        self.summary = summary
+    }
+
+    var fileItems: [AVMetadataItem] {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let values: [(AVMetadataIdentifier, String?)] = [
+            (.quickTimeMetadataMake, make), (.quickTimeMetadataModel, model),
+            (.quickTimeMetadataSoftware, "RawLog \(version)"),
+            (.quickTimeMetadataCreationDate, ISO8601DateFormatter.string(
+                from: Date(), timeZone: .current, formatOptions: .withInternetDateTime)),
+            (.quickTimeMetadataDescription, summary),
+        ]
+        return values.compactMap { id, value in value.map { Self.item(id, $0, kCMMetadataBaseDataType_UTF8) } }
+    }
+
+    /// Objektiv patří ke stopě s obrazem, ne k celému souboru.
+    var trackItems: [AVMetadataItem] {
+        var items: [AVMetadataItem] = []
+        if let lens {
+            items.append(Self.item(AVMetadataIdentifier("mdta/com.apple.quicktime.camera.lens_model"),
+                                   lens, kCMMetadataBaseDataType_UTF8))
+        }
+        if let focalLength35 {
+            items.append(Self.item(
+                AVMetadataIdentifier("mdta/com.apple.quicktime.camera.focal_length.35mm_equivalent"),
+                NSNumber(value: focalLength35), kCMMetadataBaseDataType_SInt32))
+        }
+        return items
+    }
+
+    private static func item(_ id: AVMetadataIdentifier, _ value: Any, _ type: CFString) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = id
+        item.value = value as? NSCopying & NSObjectProtocol
+        item.dataType = type as String
+        return item
+    }
+}
+
+/// Co je v hotovém klipu, jedním řádkem pro galerii. Čte se ze souboru, ne z nastavení.
+enum ClipInfo {
+    static func line(_ asset: AVAsset) async -> String? {
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let format = try? await track.load(.formatDescriptions).first else { return nil }
+        let curve = CMFormatDescriptionGetExtension(
+            format, extensionKey: kCVImageBufferLogTransferFunctionKey) as? String ?? ""
+        var parts: [String] = []
+        if curve == kCVImageBufferLogTransferFunction_AppleLog as String {
+            parts.append("Apple Log")
+        } else if #available(iOS 26.0, *), curve == kCVImageBufferLogTransferFunction_AppleLog2 as String {
+            parts.append("Apple Log 2")
+        } else {
+            parts.append("Log bez značky")
+        }
+        switch CMFormatDescriptionGetMediaSubType(format) {
+        case kCMVideoCodecType_HEVC: parts.append("HEVC 10bit")
+        case kCMVideoCodecType_AppleProRes422LT: parts.append("ProRes LT")
+        case kCMVideoCodecType_AppleProRes422: parts.append("ProRes 422")
+        case kCMVideoCodecType_AppleProRes422HQ: parts.append("ProRes HQ")
+        default: break
+        }
+        let size = CMVideoFormatDescriptionGetDimensions(format)
+        parts.append("\(size.width) × \(size.height)")
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// Zapisuje klip. Volá se jen z jedné fronty.
 final class ClipRecorder {
     let url: URL
@@ -148,13 +229,14 @@ final class ClipRecorder {
     private var waitingAudio: [CMSampleBuffer] = []
 
     init(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
-         megabits: Int, rotation: CGFloat, audioSettings: [String: Any]?) throws {
+         megabits: Int, rotation: CGFloat, details: ClipDetails, audioSettings: [String: Any]?) throws {
         self.url = url
         self.target = target
         frameDuration = rate.duration
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Když aplikace spadne nebo dojde baterie, zůstane klip čitelný až na posledních pár sekund.
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
+        writer.metadata = details.fileItems
 
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: codec.pixelFormat,
@@ -184,6 +266,7 @@ final class ClipRecorder {
         video = videoInput
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: rotation)
+        video.metadata = details.trackItems
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: video, sourcePixelBufferAttributes: attributes)
         guard writer.canAdd(video) else { throw SimpleError("Nejde přidat obrazovou stopu") }

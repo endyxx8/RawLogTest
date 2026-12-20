@@ -51,27 +51,37 @@ struct ToolButton: View {
     let name: String
     let icon: String
     let on: Bool
+    /// Podržení prstu otevře nastavení nástroje.
+    let hold: (() -> Void)?
     let action: () -> Void
 
-    init(_ name: String, icon: String, on: Bool, action: @escaping () -> Void) {
+    init(_ name: String, icon: String, on: Bool, hold: (() -> Void)? = nil, action: @escaping () -> Void) {
         self.name = name
         self.icon = icon
         self.on = on
+        self.hold = hold
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(on ? Color.black : Color.white)
-                .frame(width: 44, height: 40)
-                .background(on ? Color.accent : Color.tile, in: RoundedRectangle(cornerRadius: 9))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(on ? .isSelected : [])
+        Image(systemName: icon)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(on ? Color.black : Color.white)
+            .frame(width: 44, height: 40)
+            .background(on ? Color.accent : Color.tile, in: RoundedRectangle(cornerRadius: 9))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .onLongPressGesture(minimumDuration: 0.35) {
+                guard let hold else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                hold()
+            }
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+            .accessibilityAction(named: "Nastavit") { hold?() }
     }
 }
 

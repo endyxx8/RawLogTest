@@ -184,12 +184,13 @@ private struct ClipRow: View {
     let url: URL
     @State private var image: UIImage?
     @State private var detail = ""
+    @State private var format = " "
 
-    /// Z názvu RawLog_2026-12-20_01-34-07 udělá 20. 12. 01:34:07.
+    /// Z názvu RawLog_2026-12-20_01-34-07_AppleLog2 udělá 20. 12. 01:34:07.
     private var title: String {
         let name = url.deletingPathExtension().lastPathComponent
         let p = name.split(whereSeparator: { "_-".contains($0) }).map(String.init)
-        guard p.count == 7, let month = Int(p[2]), let day = Int(p[3]) else { return name }
+        guard p.count >= 7, let month = Int(p[2]), let day = Int(p[3]) else { return name }
         return "\(day). \(month). \(p[4]):\(p[5]):\(p[6])"
     }
 
@@ -203,12 +204,15 @@ private struct ClipRow: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(format).font(.caption).foregroundStyle(Color.accent).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
         }
         .contentShape(Rectangle())
         .task {
             let asset = AVURLAsset(url: url)
+            format = await ClipInfo.line(asset) ?? "Soubor nejde přečíst"
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 300, height: 300)
