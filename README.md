@@ -11,7 +11,7 @@ Potřebuje iOS 17.2 nebo novější. Značku Apple Log 2 umí do souboru zapsat 
 3. V iPhonu potvrď důvěru v **Nastavení > Obecné > VPN a správa zařízení**.
 4. Zapni **Nastavení > Soukromí a zabezpečení > Režim pro vývojáře**. Telefon se restartuje.
 
-S bezplatným Apple ID je potřeba aplikaci po 7 dnech nainstalovat znovu. Starou nemaž, přišel bys o klipy v ní.
+S bezplatným Apple ID je potřeba aplikaci po 7 dnech nainstalovat znovu. Starou předtím nemaž, smazaly by se i klipy v ní.
 
 ## První spuštění
 
@@ -27,7 +27,7 @@ Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze 
 | ISO | Auto nebo ručně. S pevnou závěrkou a ISO na Auto se ISO dorovnává samo |
 | Bílá | Auto, zámek, nebo teplota a odstín |
 | Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo |
-| Mřížka | Třetiny, zlatý řez, 4 × 4, úhlopříčky |
+| Mřížka | Třetiny, zlatý řez, 4 × 4, úhlopříčky. Se zapnutým výřezem se přizpůsobí jemu |
 | Výřez | 2.39:1, 2:1, 1.85:1, 16:9, 1:1, 4:5 a 9:16 s nastavitelným ztmavením okolí |
 | Vodováha | Srovnaný horizont zezelená |
 | Zebra | Šrafy na přepalu senzoru, nebo ½ či 1 EV před ním |

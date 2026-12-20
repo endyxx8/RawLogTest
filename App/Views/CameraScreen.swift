@@ -86,8 +86,12 @@ struct CameraScreen: View {
                                      line: engine.settings.guideLine)
                     }
                     if engine.settings.grid || engine.settings.centerCross {
+                        // Se zapnutým výřezem se komponuje podle něj, ne podle celého snímku.
+                        let cut = engine.settings.guide
+                            ? engine.settings.guideAspect.fit(width: width, height: height) : (width, height)
                         GridOverlay(style: engine.settings.grid ? engine.settings.gridStyle : nil,
                                     cross: engine.settings.centerCross)
+                            .frame(width: cut.0, height: cut.1)
                     }
                     if engine.settings.level { LevelOverlay() }
                     if let focusPoint {
