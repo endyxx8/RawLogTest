@@ -28,14 +28,17 @@ Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze 
 | Závěrka | Auto nebo úhel 45° až 360° |
 | ISO | Auto nebo ručně. S pevnou závěrkou a ISO na Auto se ISO dorovnává samo |
 | Bílá | Auto, zámek, nebo teplota a odstín |
-| Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo |
+| Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo. Uložíš místa A a B a plynule mezi nimi přeostříš i při záznamu |
 | Mřížka | Třetiny, zlatý řez, 4 × 4, úhlopříčky. Se zapnutým výřezem se přizpůsobí jemu |
 | Výřez | 2.39:1, 2:1, 1.85:1, 16:9, 1:1, 4:5 a 9:16 s nastavitelným ztmavením okolí |
+| Čistý režim | Schová všechno kromě obrazu, mřížky, výřezu a záznamu. Varování zůstanou vidět |
 | Vodováha | Srovnaný horizont zezelená |
 | Zebra | Šrafy na přepalu senzoru, nebo ½ či 1 EV před ním |
 | Zvýraznění ostrosti | Zeleně obarví ostré hrany |
 | Lupa | Třikrát zvětší střed náhledu |
 | Náhled | Rec.709, Log, vlastní LUT, nebo běžný obraz kamery. Také false color a histogram |
+
+Klepnutím na formát nahoře (například „24 fps · Open Gate 4K“) otevřeš **předvolby**: Cinematic 2.39, YouTube 16:9, Reels 9:16 a tvoje vlastní. Předvolba nastaví formát, závěrku, ISO, bílou i pomůcky najednou.
 
 Lištu s nastavením zavřeš křížkem, klepnutím do obrazu nebo spuštěním záznamu. Podržením prstu na mřížce, výřezu nebo zebře ji otevřeš znovu.
 

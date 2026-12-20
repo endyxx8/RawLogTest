@@ -27,7 +27,7 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-iso log portrait-guide; do
+for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean log portrait portrait-presets portrait-focus portrait-clean; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
