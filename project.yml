@@ -11,7 +11,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: RawLog
-        CFBundleShortVersionString: "2.4"
+        CFBundleShortVersionString: "3.0"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:

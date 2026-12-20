@@ -39,7 +39,10 @@ jobs:
           path: RawLog.ipa
           if-no-files-found: error
 
+  # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
   simulator:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: ipa
     runs-on: macos-26
     timeout-minutes: 40
     steps:
