@@ -146,6 +146,10 @@ enum DemoScript {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { engine.startRecording() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { engine.stopRecording() }
         }
+        if name == "crash" { // natvrdo, bez možnosti cokoli uklidit
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { engine.startRecording() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { kill(getpid(), SIGKILL) }
+        }
         if name == "export" { Task.detached { await exportSamples() } }
     }
 

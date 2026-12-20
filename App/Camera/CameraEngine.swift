@@ -60,6 +60,8 @@ final class CameraEngine: NSObject, ObservableObject {
     /// Kam objektiv zrovna plynule přejíždí.
     @Published private(set) var pulling: FocusMark?
     @Published var photosError: String?
+    /// Zpráva o klipu zachráněném po pádu, zůstane na displeji do potvrzení.
+    @Published var rescued: String?
     @Published var loupe = false { didSet { monitor.loupe = loupe } }
 
     @Published private(set) var isRecording = false
@@ -129,6 +131,7 @@ final class CameraEngine: NSObject, ObservableObject {
         started = true
         UIApplication.shared.isIdleTimerDisabled = true
         refreshClips()
+        rescueClip()
         loadLUT()
         pushRecipe()
         watchSystem()
@@ -627,11 +630,12 @@ final class CameraEngine: NSObject, ObservableObject {
                         : (await self.addToPhotos(recorder.url, move: true)).text
                     if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
                     if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
-                } else if recorder.written < s.rate.base * 5 {
-                    try? FileManager.default.removeItem(at: recorder.url)
+                } else if await ClipRescue.rescue(recorder.url) != nil {
+                    text = "Záznam se přerušil, zachráněná část je v galerii"
                 } else {
-                    text = "Klip se nedokončil, zachráněná část je v aplikaci"
+                    try? FileManager.default.removeItem(at: recorder.url)
                 }
+                ClipRescue.close(recorder.url)
             }
             if let error = error ?? take.error { lines.append("CHYBA: \(error.localizedDescription)") }
             lines.append("Teplota telefonu: \(Self.thermalName(ProcessInfo.processInfo.thermalState))")
@@ -921,6 +925,35 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     // MARK: Klipy, LUT a diagnostika
+
+    /// Po pádu nebo vybité baterii dokončí poslední klip a nechá ho v galerii.
+    private func rescueClip() {
+        guard let url = ClipRescue.unfinished(in: Self.folder) else { return }
+        Task {
+            let length = await ClipRescue.rescue(url)
+            var lines = ["", "— ZÁCHRANA \(url.lastPathComponent) —"]
+            if let length {
+                lines.append(String(format: "Zachráněno %.1f s", length))
+                lines += await LogTags.readBack(url)
+            } else {
+                lines.append("V souboru nic čitelného není")
+            }
+            let final = lines
+            var text = "Minulé natáčení se přerušilo hned na začátku, klip se zachránit nepodařilo."
+            if let length {
+                let time = String(format: "%d:%02d", Int(length) / 60, Int(length) % 60)
+                text = "Minulé natáčení se přerušilo. Klip je zachráněný v galerii, má \(time)."
+            }
+            let summary = text
+            self.ui {
+                // Nečitelný soubor se nemaže, o tom ať rozhodne člověk.
+                ClipRescue.close(url)
+                self.rescued = summary
+                self.addToReport(final)
+                self.refreshClips()
+            }
+        }
+    }
 
     func refreshClips() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []

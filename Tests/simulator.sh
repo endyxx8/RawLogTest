@@ -57,6 +57,26 @@ cat "$DATA/Documents/export.txt" || true
 mkdir -p shots/export
 cp "$DATA/Documents/export.txt" "$DATA"/Documents/export/* shots/export/ || true
 
+# Pád uprostřed natáčení: po dalším spuštění musí být klip v galerii a čitelný.
+mkdir -p shots/crash
+BEFORE=$(ls "$DATA"/Documents/*.mov | wc -l)
+xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo crash > /dev/null
+for _ in $(seq 60); do
+  sleep 1
+  xcrun simctl spawn "$DEVICE" launchctl list | grep "$APP" > /dev/null || break
+done
+NEWEST=$(ls "$DATA"/Documents/*.mov | tail -1)
+echo "Klipů před pádem $BEFORE, po pádu $(ls "$DATA"/Documents/*.mov | wc -l)"
+cp "$NEWEST" shots/crash/po-padu.mov || true
+rm -f "$DATA/Documents/RawLog-diagnostika.txt"
+xcrun simctl launch "$DEVICE" $APP -demo landscape > /dev/null
+wait_for "$DATA/Documents/RawLog-diagnostika.txt" "ZÁCHRANA" 40 || true
+sleep 4
+xcrun simctl io "$DEVICE" screenshot shots/crash/po-spusteni.png
+cp "$DATA/Documents/RawLog-diagnostika.txt" shots/crash/ || true
+cp "$NEWEST" shots/crash/zachraneny.mov || true
+grep -A3 "ZÁCHRANA" shots/crash/RawLog-diagnostika.txt || true
+
 for name in landscape-player portrait-player landscape-exportsheet portrait-exportsheet; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null

@@ -52,6 +52,8 @@ Klipy se ukládají do galerie v aplikaci, kde je u každého vidět log, kodek 
 
 Klepnutím klip přehraješ v normálních barvách. Dole přepneš mezi Rec.709, svou LUT a původním logem, soubor se tím nemění.
 
+Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštění sama dokončí rozdělaný klip a dá ho do galerie. Chybět může nanejvýš pár posledních sekund.
+
 **Exportovat video** vyrobí hotové video pro sdílení: vybereš vzhled, výřez (2.39:1, 16:9, 9:16 a další), jeho polohu a rozlišení. Aplikaci při exportu nech otevřenou. Export ulož do Fotek nebo sdílej, po zavření se z aplikace smaže. Původní klip zůstane.
 
 ## Co aplikace neumí

@@ -236,8 +236,9 @@ final class ClipRecorder {
         self.target = target
         frameDuration = rate.duration
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        // Když aplikace spadne nebo dojde baterie, zůstane klip čitelný až na posledních pár sekund.
-        writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
+        // Když aplikace spadne nebo dojde baterie, zůstane klip čitelný až na poslední okamžik.
+        writer.initialMovieFragmentInterval = CMTime(value: 1, timescale: 1)
+        writer.movieFragmentInterval = CMTime(value: 2, timescale: 1)
         writer.metadata = details.fileItems
 
         let attributes: [String: Any] = [
@@ -285,6 +286,7 @@ final class ClipRecorder {
         }
         audio = audioInput
         guard writer.startWriting() else { throw writer.error ?? SimpleError("Zápis nejde spustit") }
+        ClipRescue.open(url)
     }
 
     func makeBuffer() -> CVPixelBuffer? {

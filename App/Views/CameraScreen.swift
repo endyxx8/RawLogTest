@@ -52,6 +52,17 @@ struct CameraScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
+        .alert("Zachráněný klip", isPresented: Binding(
+            get: { engine.rescued != nil && !showLibrary && !showSettings },
+            set: { if !$0 { engine.rescued = nil } })) {
+            Button("Otevřít galerii") {
+                engine.rescued = nil
+                showLibrary = true
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(engine.rescued ?? "")
+        }
         .sheet(isPresented: $showSettings) { SettingsView(engine: engine) }
         .sheet(isPresented: $showLibrary) { LibraryView(engine: engine) }
         .onChange(of: engine.isRecording) { _, recording in
