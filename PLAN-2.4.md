@@ -13,27 +13,27 @@ Porovnání 24 barevných vzhledů s 50 záběry z každého filmu (`rozdil.py` 
 
 ## 1. Vzhledy blíž předloze
 
-- [ ] Vlastní křivka jasu pro každý film: hlubší stíny, pozvolná světla
-- [ ] Odstín, sytost a jas zvlášť pro šest barev, s ochranou pleti
-- [ ] Filmová sytost: sytější barva zároveň tmavne
-- [ ] Varianty podle scény u filmů, které mají víc tváří (den, noc, interiér)
-- [ ] Zkušební sada záběrů s lidmi, venku a v noci, ne jen pokoj
-- [ ] Nové filmy, změřené stejně
+- [x] Vlastní křivka jasu pro každý film: hlubší stíny, pozvolná světla
+- [x] Odstín, sytost a jas zvlášť pro šest barev, s ochranou pleti
+- [x] Filmová sytost: sytější barva zároveň tmavne
+- [x] Varianty podle scény u filmů, které mají víc tváří (den, noc, interiér)
+- [x] Zkušební sada záběrů s lidmi, venku a v noci, ne jen pokoj
+- [x] Nové filmy, změřené stejně
 - [ ] LUT z vlastní předlohy: obrázek z filmu -> vzhled -> .cube
 
 ## 2. Vzhledy při natáčení a v galerii
 
-- [ ] Filmový vzhled na živém náhledu, záznam zůstane v logu (dnes umí jen vlastní LUT)
-- [ ] Zapamatovat vzhled ke klipu a otevřít ho s ním v galerii
-- [ ] Síla vzhledu, oblíbené, porovnání před a po
+- [x] Filmový vzhled na živém náhledu, záznam zůstane v logu (dnes umí jen vlastní LUT)
+- [x] Zapamatovat vzhled ke klipu a otevřít ho s ním v galerii
+- [x] Síla vzhledu, oblíbené, porovnání před a po
 - [ ] Expozice, teplota a kontrast pod vzhledem, i do .cube
 
 ## 3. Pomoc na place
 
-- [ ] Scéna, záběr, pokus: název souboru, klapka, hvězdička, poznámka, seznam pro DaVinci
-- [ ] Průsvitný poslední záběr přes obraz kvůli návaznosti
-- [ ] Waveform, RGB parade a vektorskop s čárou pleti
-- [ ] Šedá karta: jedním klepnutím bílá i expozice
+- [x] Scéna, záběr, pokus: název souboru, klapka, hvězdička, poznámka, seznam pro DaVinci
+- [x] Průsvitný poslední záběr přes obraz kvůli návaznosti
+- [x] Waveform, RGB parade a vektorskop s čárou pleti
+- [x] Šedá karta: jedním klepnutím bílá i expozice
 - [ ] Nahrávání pár sekund před stiskem
 - [ ] Data gyroskopu ke klipu pro stabilizaci na počítači
 - [ ] Anamorfický náhled
@@ -44,7 +44,7 @@ Porovnání 24 barevných vzhledů s 50 záběry z každého filmu (`rozdil.py` 
 - [ ] Doladit texturu a plynulost podle skutečného klipu z 2.3
 - [ ] Rohy a barevný posun pro ostatní objektivy
 - [ ] Opakované snímky v jasných záběrech
-- [ ] Výběr mikrofonu a hlasitost nahrávání (ukazatel hlasitosti, místa a tepla už je)
+- [x] Výběr mikrofonu a hlasitost nahrávání (ukazatel hlasitosti, místa a tepla už je)
 
 ## Co nejde slíbit
 
