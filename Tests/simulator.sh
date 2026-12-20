@@ -27,7 +27,7 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean log portrait portrait-presets portrait-focus portrait-clean; do
+for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean log film portrait portrait-presets portrait-focus portrait-clean; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -35,7 +35,7 @@ for name in landscape landscape-guide landscape-presets landscape-focus landscap
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 
-for name in record record-appleLog record-portrait; do
+for name in record record-appleLog record-portrait record-film; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true

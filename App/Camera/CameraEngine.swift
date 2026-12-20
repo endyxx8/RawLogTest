@@ -15,6 +15,9 @@ private final class Take {
     var lastIndex = -1
     var missing = 0
     var gpuTimes: [Double] = []
+    /// Proč se snímek zahodil: nestíhala grafika, nebo nebyl volný buffer enkodéru.
+    var busyGPU = 0
+    var noBuffer = 0
     var error: Error?
     var notes: [String] = []
 
@@ -30,6 +33,11 @@ private struct Recipe {
     var profile = LogTarget.appleLog2
     var frame = FrameSize.openGate
     var white = WhiteBalance.auto
+    var film = FilmTexture.off
+    var denoise = false
+    var fixCorners = false
+    /// Korekce rohů je změřená jen pro hlavní objektiv.
+    var mainLens = false
 }
 
 final class CameraEngine: NSObject, ObservableObject {
@@ -45,7 +53,7 @@ final class CameraEngine: NSObject, ObservableObject {
         didSet { if settings != oldValue { settingsChanged(from: oldValue) } }
     }
     @Published private(set) var lenses: [Lens] = []
-    @Published private(set) var lens: Lens?
+    @Published private(set) var lens: Lens? { didSet { pushRecipe() } }
     @Published private(set) var codecs: [ClipCodec] = [.hevc]
     @Published private(set) var lutName: String?
     @Published private(set) var rawSize = (width: 4032, height: 3024)
@@ -95,6 +103,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     // work
     private var processor: RawProcessor?
+    private let probe = SensorProbe()
     private var recipe = Recipe()
     private var take: Take?
     private var lastFrameTime = 0.0
@@ -271,7 +280,13 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func pushRecipe() {
-        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white)
+        #if targetEnvironment(simulator)
+        let mainLens = true
+        #else
+        let mainLens = lens?.device.deviceType == .builtInWideAngleCamera
+        #endif
+        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.film,
+                          denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens)
         work.async { self.recipe = next }
         monitor.settings = settings
     }
@@ -615,6 +630,9 @@ final class CameraEngine: NSObject, ObservableObject {
             lines += take.notes
             lines.append(String(format: "RAW: %.1f/s", stats.uniqueFPS))
             lines += stats.lines
+            lines.append("Textura filmu: \(s.film.rawValue), odšumění: \(s.denoise ? "ano" : "ne"), "
+                + "rohy: \(s.fixCorners ? "ano" : "ne")")
+            lines.append(await self.probeSummary())
             let gpu = take.gpuTimes.sorted()
             if !gpu.isEmpty {
                 lines.append(String(format: "GPU na snímek: medián %.1f ms, nejhorší %.1f ms",
@@ -622,6 +640,7 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             var text = "Záznam se nepovedl: \(error?.localizedDescription ?? "")"
             if let recorder = take.recorder {
+                lines.append("Zahozeno kvůli grafice \(take.busyGPU), kvůli bufferu \(take.noBuffer)")
                 lines.append("Zapsáno \(recorder.written), zopakováno \(recorder.filled), "
                     + "enkodér nestíhal \(recorder.rejected)x, zvukových bloků \(recorder.audioBuffers)")
                 if error == nil {
@@ -650,6 +669,16 @@ final class CameraEngine: NSObject, ObservableObject {
                 if self.white == .auto { self.applyWhite() }
                 if self.settings.monitor == .camera { self.reconfigure(onlyStream: true) }
                 UIApplication.shared.endBackgroundTask(background)
+            }
+        }
+    }
+
+    private func probeSummary() async -> String {
+        await withCheckedContinuation { (done: CheckedContinuation<String, Never>) in
+            work.async {
+                let p = self.probe
+                done.resume(returning: String(format: "Strop senzoru %.3f, šum %.6f a %.8f, měření %.1f ms",
+                                              p.saturation, p.noise.x, p.noise.y, p.milliseconds))
             }
         }
     }
@@ -737,11 +766,23 @@ final class CameraEngine: NSObject, ObservableObject {
             guard index > take.lastIndex else { return }
         }
 
-        guard gpuSlots.wait(timeout: .now()) == .success else { return } // dopočítá se jako vynechaný
+        let exif = frame.metadata["{Exif}"] as? [String: Any]
+        probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
+        // Při záznamu platí nastavení z jeho začátku.
+        let corners = take?.settings.fixCorners ?? recipe.fixCorners
+        let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise, corners: corners && recipe.mainLens,
+                             denoise: take?.settings.denoise ?? recipe.denoise,
+                             film: take?.settings.film ?? recipe.film)
+
+        guard gpuSlots.wait(timeout: .now()) == .success else { // dopočítá se jako vynechaný
+            take?.busyGPU += 1
+            return
+        }
         var output: CVPixelBuffer?
         if let take {
             output = take.recorder?.makeBuffer()
             guard output != nil else {
+                take.noBuffer += 1
                 gpuSlots.signal()
                 return
             }
@@ -749,7 +790,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         let profile = take?.settings.profile ?? recipe.profile
         do {
-            try processor.render(raw: frame.pixels, info: info, profile: profile,
+            try processor.render(raw: frame.pixels, info: info, fixes: fixes, profile: profile,
                                  frame: take?.settings.frame ?? recipe.frame, output: output,
                                  is420: take?.settings.codec.is420 ?? true) { result, milliseconds in
                 self.rendered(result, milliseconds, take: take, output: output, index: index)
@@ -822,7 +863,8 @@ final class CameraEngine: NSObject, ObservableObject {
             target: s.profile, width: width, height: height, rate: s.rate, megabits: s.megabits,
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
-                + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"),
+                + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"
+                + (s.film == .off ? "" : ", textura filmu: \(s.film.rawValue.lowercased())")),
             audioSettings: take.audioSettings)
         take.recorder = recorder
         writing.async { self.audioTarget = recorder }

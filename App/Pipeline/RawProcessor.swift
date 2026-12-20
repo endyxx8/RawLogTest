@@ -11,6 +11,35 @@ struct DevelopParams {
     var row2 = SIMD4<Float>()
     var geometry = SIMD4<UInt32>()
     var layout = SIMD4<UInt32>()
+    var sensor = SIMD4<Float>()
+    var corners = SIMD4<Float>()
+    var noise = SIMD4<Float>(1, 1, 1, 0)
+    var bias = SIMD4<Float>()
+}
+
+/// Musí odpovídat struktuře v Shaders.metal.
+struct GrainParams {
+    var threshold = SIMD4<Float>()
+    var keep = SIMD4<Float>()
+}
+
+/// Musí odpovídat struktuře v Shaders.metal.
+struct FilmParams {
+    var amount = SIMD4<Float>()
+    var place = SIMD4<Float>()
+}
+
+/// Co se má s obrazem udělat navíc k převodu barev.
+struct RawFixes {
+    /// Skutečný strop senzoru jako podíl bílé z metadat.
+    var saturation = 1.0
+    /// Rozptyl šumu = x * jas + y.
+    var noise = SIMD2<Double>(2e-4, 1e-6)
+    var corners = false
+    var denoise = false
+    var film = FilmTexture.off
+
+    var needsLevels: Bool { denoise || film != .off }
 }
 
 /// Hotový snímek pro displej.
@@ -33,10 +62,22 @@ final class RawProcessor {
     private let develop: MTLComputePipelineState
     private let pack: MTLComputePipelineState
     private let monitor: MTLComputePipelineState
+    private let developEven: MTLComputePipelineState
+    private let halve: MTLComputePipelineState
+    private let cleanLevel: MTLComputePipelineState
+    private let cleanFinish: MTLComputePipelineState
+    private let glowSource: MTLComputePipelineState
+    private let glowBlur: MTLComputePipelineState
+    private let makeGrain: MTLComputePipelineState
     private let cache: CVMetalTextureCache
 
     private var recordTexture: MTLTexture?
     private var previewTexture: MTLTexture?
+    /// Obraz v pěti velikostech a prostřední tři ještě jednou po vyčištění.
+    private var levels: [MTLTexture] = []
+    private var cleaned: [MTLTexture] = []
+    private var glow: [MTLTexture] = []
+    private var grainTile: MTLTexture?
     private var slots: [(texture: MTLTexture, histogram: MTLBuffer)] = []
     private var slotIndex = 0
     private var copies: [MTLTexture] = []
@@ -61,6 +102,13 @@ final class RawProcessor {
         self.develop = try pipeline("developRaw")
         self.pack = try pipeline("packVideo")
         self.monitor = try pipeline("makeMonitor")
+        self.developEven = try pipeline("developEven")
+        self.halve = try pipeline("halveImage")
+        self.cleanLevel = try pipeline("cleanLevel")
+        self.cleanFinish = try pipeline("cleanFinish")
+        self.glowSource = try pipeline("glowSource")
+        self.glowBlur = try pipeline("glowBlur")
+        self.makeGrain = try pipeline("makeGrain")
     }
 
     /// Poloha červeného bodu v mozaice 2x2, nebo nil pro formát, který neumíme.
@@ -75,16 +123,18 @@ final class RawProcessor {
     }
 
     /// `output` je nil, když se jen zobrazuje. Pak se počítá v poloviční velikosti a telefon méně hřeje.
-    func render(raw: CVPixelBuffer, info: RawColorInfo, profile: LogTarget, frame: FrameSize,
+    func render(raw: CVPixelBuffer, info: RawColorInfo, fixes: RawFixes, profile: LogTarget, frame: FrameSize,
                 output: CVPixelBuffer?, is420: Bool,
                 completion: @escaping (Result<MonitorFrame, Error>, Double) -> Void) throws {
         let rawWidth = CVPixelBufferGetWidth(raw), rawHeight = CVPixelBufferGetHeight(raw)
         let full = frame.dimensions(rawWidth: rawWidth, rawHeight: rawHeight)
-        let halve = output == nil && frame.scale == 1
-        let width = halve ? full.width / 2 : full.width
-        let height = halve ? full.height / 2 : full.height
-        var params = try Self.makeParams(raw: raw, info: info, profile: profile, width: width, height: height,
-                                         scale: halve ? 2 : frame.scale, is420: is420)
+        let half = output == nil && frame.scale == 1
+        let width = half ? full.width / 2 : full.width
+        let height = half ? full.height / 2 : full.height
+        let scale = half ? 2 : frame.scale
+        var params = try Self.makeParams(raw: raw, info: info, fixes: fixes, profile: profile,
+                                         width: width, height: height, scale: scale, is420: is420)
+        if fixes.needsLevels { try prepareLevels(width: width, height: height) }
 
         let working = try workingTexture(width: width, height: height, recording: output != nil)
         let factor = max(1, (width + 1399) / 1400)
@@ -103,10 +153,20 @@ final class RawProcessor {
             throw SimpleError("Nejde připravit práci pro GPU")
         }
         encoder.setBytes(&params, length: MemoryLayout<DevelopParams>.stride, index: 0)
-        encoder.setComputePipelineState(develop)
-        encoder.setTexture(input, index: 0)
-        encoder.setTexture(working, index: 1)
-        dispatch(encoder, develop, working.width, working.height)
+        if fixes.needsLevels {
+            do {
+                try developClean(encoder, input: input, output: working, neutral: info.neutral,
+                                 binned: scale == 2, fixes: fixes)
+            } catch {
+                encoder.endEncoding()
+                throw error
+            }
+        } else {
+            encoder.setComputePipelineState(develop)
+            encoder.setTexture(input, index: 0)
+            encoder.setTexture(working, index: 1)
+            dispatch(encoder, develop, working.width, working.height)
+        }
 
         if let output {
             guard let luma = wrap(output, plane: 0, format: .r16Unorm, usage: .shaderWrite, keep: &keep),
@@ -130,7 +190,7 @@ final class RawProcessor {
         dispatch(encoder, monitor, slot.texture.width, slot.texture.height)
         encoder.endEncoding()
 
-        let clip = exp2(info.baselineExposure)
+        let clip = exp2(info.baselineExposure) * fixes.saturation
         buffer.addCompletedHandler { done in
             withExtendedLifetime((keep, raw, output)) {
                 let time = (done.gpuEndTime - done.gpuStartTime) * 1000
@@ -147,7 +207,139 @@ final class RawProcessor {
         buffer.commit()
     }
 
-    private static func makeParams(raw: CVPixelBuffer, info: RawColorInfo, profile: LogTarget,
+    // MARK: Odšumění a textura filmu
+
+    /// Kolik rozptylu zbude v detailu každé velikosti z jednotkového šumu červených, zelených a modrých bodů.
+    /// Na velikost devět čísel: řádky jas, barva R-G a barva B-G. Spočítáno simulací rozkladu na čistém šumu.
+    private static let fullNoise: [Double] = [
+        0.09369, 0.26977, 0.09346, 0.09076, 0.07266, 0.01630, 0.01634, 0.07262, 0.09065,
+        0.05323, 0.10236, 0.05317, 0.16258, 0.10463, 0.00476, 0.00477, 0.10460, 0.16243,
+        0.01311, 0.02645, 0.01305, 0.10750, 0.05800, 0.00035, 0.00035, 0.05800, 0.10691,
+        0.00322, 0.00654, 0.00320, 0.03823, 0.01979, 0.00004, 0.00004, 0.01976, 0.03800,
+    ]
+    /// Totéž pro obraz, kde jeden pixel vzniká ze čtyř bodů senzoru.
+    private static let binnedNoise: [Double] = [
+        0.05087, 0.10205, 0.05110, 0.81396, 0.40822, 0.00000, 0.00000, 0.40822, 0.81767,
+        0.01269, 0.02540, 0.01280, 0.20304, 0.10160, 0.00000, 0.00000, 0.10160, 0.20473,
+        0.00318, 0.00638, 0.00320, 0.05081, 0.02551, 0.00000, 0.00000, 0.02551, 0.05115,
+        0.00080, 0.00155, 0.00080, 0.01280, 0.00619, 0.00000, 0.00000, 0.00619, 0.01276,
+    ]
+    private static let steps = 4
+    /// Kolik jasového šumu zůstane, od nejjemnějšího po nejhrubší. Pod filmovým zrnem ho stačí méně.
+    private static let keptGrain: [Float] = [0.6, 0.45, 0.3, 0.2]
+    private static let keptUnderFilm: [Float] = [0.3, 0.25, 0.2, 0.15]
+
+    private static func grain(level: Int, neutral: SIMD3<Double>, binned: Bool, fixes: RawFixes) -> GrainParams {
+        var g = GrainParams()
+        let filmed = fixes.film != .off
+        if fixes.denoise {
+            // Červená a modrá se při vyvážení bílé zesilují a šum s nimi.
+            let red = 1 / (neutral.x * neutral.x), blue = 1 / (neutral.z * neutral.z)
+            let table = binned ? binnedNoise : fullNoise
+            let strength: [Double] = [1.6, 4, 4]
+            for row in 0..<3 {
+                let i = level * 9 + row * 3
+                let energy = table[i] * red + table[i + 1] + table[i + 2] * blue
+                g.threshold[row] = Float(energy * strength[row])
+            }
+        }
+        let kept = filmed ? keptUnderFilm : keptGrain
+        // Polovičnímu obrazu odpovídá měkkost o jednu velikost hrubší.
+        let softness = fixes.film.softness
+        let place = level + (binned ? 1 : 0)
+        g.keep = SIMD4(kept[level], place < softness.count ? softness[place] : 1, 0, 0)
+        return g
+    }
+
+    private func prepareLevels(width: Int, height: Int) throws {
+        if let first = levels.first, first.width == width, first.height == height { return }
+        levels = []
+        cleaned = []
+        glow = []
+        var made: [MTLTexture] = [], madeClean: [MTLTexture] = []
+        for level in 0...Self.steps {
+            let w = max(width >> level, 1), h = max(height >> level, 1)
+            made.append(try makeTexture(w, h, .rgba16Float))
+            if level > 0, level < Self.steps { madeClean.append(try makeTexture(w, h, .rgba16Float)) }
+        }
+        let last = made[Self.steps]
+        glow = try (0..<2).map { _ in try makeTexture(last.width, last.height, .rgba16Float) }
+        cleaned = madeClean
+        levels = made
+    }
+
+    private func grainTexture(_ encoder: MTLComputeCommandEncoder) throws -> MTLTexture {
+        if let grainTile { return grainTile }
+        let tile = try makeTexture(1024, 1024, .rgba16Float)
+        encoder.setComputePipelineState(makeGrain)
+        encoder.setTexture(tile, index: 0)
+        dispatch(encoder, makeGrain, tile.width, tile.height)
+        grainTile = tile
+        return tile
+    }
+
+    private func developClean(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, output: MTLTexture,
+                              neutral: SIMD3<Double>, binned: Bool, fixes: RawFixes) throws {
+        let tile = try grainTexture(encoder)
+        let smallest = levels[Self.steps]
+        encoder.setComputePipelineState(developEven)
+        encoder.setTexture(input, index: 0)
+        encoder.setTexture(levels[0], index: 1)
+        dispatch(encoder, developEven, levels[0].width, levels[0].height)
+
+        encoder.setComputePipelineState(halve)
+        for level in 1...Self.steps {
+            encoder.setTexture(levels[level - 1], index: 0)
+            encoder.setTexture(levels[level], index: 1)
+            dispatch(encoder, halve, levels[level].width, levels[level].height)
+        }
+
+        if fixes.film != .off {
+            encoder.setComputePipelineState(glowSource)
+            encoder.setTexture(smallest, index: 0)
+            encoder.setTexture(glow[0], index: 1)
+            dispatch(encoder, glowSource, smallest.width, smallest.height)
+            encoder.setComputePipelineState(glowBlur)
+            for pass in 0..<2 {
+                var vertical = UInt32(pass)
+                encoder.setBytes(&vertical, length: 4, index: 1)
+                encoder.setTexture(glow[pass], index: 0)
+                encoder.setTexture(glow[1 - pass], index: 1)
+                dispatch(encoder, glowBlur, smallest.width, smallest.height)
+            }
+        }
+
+        // Každý snímek dostane jiný kus vzorku, jinak by zrno stálo na místě jako špína na skle.
+        var film = FilmParams()
+        film.amount = SIMD4(fixes.film.grain, fixes.film.glow, fixes.film.fog, binned ? 2 : 1)
+        // Posun jen o celé body vzorku, aby se zrno mezi snímky různě nerozmazávalo.
+        let shiftX = Float(Int.random(in: 0..<1024)) / 1024, shiftY = Float(Int.random(in: 0..<1024)) / 1024
+        film.place = SIMD4(shiftX, shiftY, Bool.random() ? 1 : -1, Bool.random() ? 1 : -1)
+        encoder.setBytes(&film, length: MemoryLayout<FilmParams>.stride, index: 2)
+        encoder.setTexture(glow[0], index: 4)
+        encoder.setTexture(tile, index: 5)
+
+        // Od nejhrubšího po nejjemnější, poslední krok rovnou převede výsledek do logu.
+        var clean = smallest
+        for level in stride(from: Self.steps - 1, through: 0, by: -1) {
+            let target = level == 0 ? output : cleaned[level - 1]
+            let state = level == 0 ? cleanFinish : cleanLevel
+            var grain = Self.grain(level: level, neutral: neutral, binned: binned, fixes: fixes)
+            encoder.setComputePipelineState(state)
+            encoder.setBytes(&grain, length: MemoryLayout<GrainParams>.stride, index: 1)
+            encoder.setTexture(levels[level], index: 0)
+            encoder.setTexture(levels[level + 1], index: 1)
+            encoder.setTexture(clean, index: 2)
+            encoder.setTexture(target, index: 3)
+            dispatch(encoder, state, target.width, target.height)
+            clean = target
+        }
+    }
+
+    /// Ztmavení hlavního objektivu od středu k rohu, změřené ze skutečného klipu: v rohu 1,9 EV.
+    static let cornerCurve = SIMD3<Double>(3.8659, -3.1997, 1.2333)
+
+    private static func makeParams(raw: CVPixelBuffer, info: RawColorInfo, fixes: RawFixes, profile: LogTarget,
                                    width: Int, height: Int, scale: Int, is420: Bool) throws -> DevelopParams {
         guard let red = redPosition(CVPixelBufferGetPixelFormatType(raw)) else {
             throw SimpleError("Neznámý formát RAW dat")
@@ -163,7 +355,7 @@ final class RawProcessor {
             p.gain[site] = Float(1 / (info.whiteLevel - info.blackLevel[site]) / info.neutral[channel])
         }
         // Kde po vyvážení bílé přepálí červená a modrá: nižší z obou je společný strop.
-        let ceiling = min(1 / info.neutral.x, 1 / info.neutral.z)
+        let ceiling = min(1 / info.neutral.x, 1 / info.neutral.z) * fixes.saturation
         let rows = matrix.transpose
         func row(_ v: SIMD3<Double>, _ w: Double) -> SIMD4<Float> {
             SIMD4(Float(v.x), Float(v.y), Float(v.z), Float(w))
@@ -176,6 +368,19 @@ final class RawProcessor {
         let y = ((rawHeight - height * scale) / 2) & ~1
         p.geometry = SIMD4(UInt32(x), UInt32(y), UInt32(rawWidth), UInt32(rawHeight))
         p.layout = SIMD4(UInt32(red.x), UInt32(red.y), UInt32(scale), is420 ? 1 : 0)
+
+        let halfWidth = Double(rawWidth) / 2, halfHeight = Double(rawHeight) / 2
+        let diagonal = halfWidth * halfWidth + halfHeight * halfHeight
+        p.sensor = SIMD4(Float(halfWidth), Float(halfHeight), Float(1 / diagonal), Float(fixes.saturation))
+        if fixes.corners {
+            p.corners = SIMD4(Float(cornerCurve.x), Float(cornerCurve.y), Float(cornerCurve.z), 0)
+        }
+        p.noise = SIMD4(Float(fixes.noise.x), Float(fixes.noise.y), Float(fixes.noise.y.squareRoot()), 0)
+        if fixes.denoise {
+            let share = fixes.noise.x / 4
+            p.bias = SIMD4(Float(share * max(1 / info.neutral.x - 0.15, 0)), Float(share * 0.85),
+                           Float(share * max(1 / info.neutral.z - 0.15, 0)), 0)
+        }
         return p
     }
 

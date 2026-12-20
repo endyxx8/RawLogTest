@@ -14,6 +14,8 @@ final class DemoCamera {
     ]
     static let colorMatrix: [Double] = [0.95, -0.35, -0.08, -0.45, 1.35, 0.12, -0.08, 0.22, 0.55]
     static let baselineExposure = 1.0
+    static let saturation = 0.86
+    static let noise = SIMD2<Double>(0.0006, 0.000002)
 
     var duration = 1.0 / 24
     private let queue = DispatchQueue(label: "demo.camera")
@@ -58,6 +60,12 @@ final class DemoCamera {
             * ColorScience.rgbToXYZ(.appleLog2)
         let gain = exp2(-Self.baselineExposure)
 
+        // Normální rozložení, v obrazu se z něj vybírá podle polohy.
+        let random = (0..<65536).map { _ -> Double in
+            (-2 * log(Double.random(in: 1e-9..<1))).squareRoot() * cos(2 * .pi * Double.random(in: 0..<1))
+        }
+        let corner = RawProcessor.cornerCurve
+
         CVPixelBufferLockBaseAddress(pixels, [])
         let base = CVPixelBufferGetBaseAddress(pixels)!
         let rowBytes = CVPixelBufferGetBytesPerRow(pixels)
@@ -66,7 +74,14 @@ final class DemoCamera {
             for x in 0..<width {
                 let value = toCamera * Self.scene(Double(x) / Double(width), Double(y) / Double(height)) * gain
                 let channel = (x & 1 == 0 && y & 1 == 0) ? 0 : (x & 1 == 1 && y & 1 == 1) ? 2 : 1
-                line[x] = UInt16(min(max(value[channel] * 14335 + 2048, 0), 16383).rounded())
+                let dx = (Double(x) + 0.5 - 2016) / 2520, dy = (Double(y) + 0.5 - 1512) / 2520
+                let r2 = dx * dx + dy * dy
+                let dark = exp2(-r2 * (corner.x + r2 * (corner.y + r2 * corner.z)))
+                let clean = max(value[channel] * dark, 0)
+                let place = (y &* 40503 &+ x &* 30011 &+ (x &* y) % 8191) & 65535
+                let sigma = (Self.noise.x * clean + Self.noise.y).squareRoot()
+                let noisy = min(clean + random[place] * sigma, Self.saturation)
+                line[x] = UInt16(min(max(noisy * 14335 + 2048, 0), 16383).rounded())
             }
         }
         CVPixelBufferUnlockBaseAddress(pixels, [])
@@ -118,7 +133,12 @@ enum DemoScript {
         s.destination = .app
         s.grid = true
         s.guide = true
+        s.film = .off // barvy se porovnávají se známou scénou
         switch name {
+        case "record-film", "film":
+            s.film = .medium
+            s.guide = false
+            s.grid = false
         case "tools":
             s.falseColor = true
             s.level = true

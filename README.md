@@ -56,6 +56,12 @@ Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštěn
 
 **Exportovat video** vyrobí hotové video pro sdílení: vybereš vzhled, výřez (2.39:1, 16:9, 9:16 a další), jeho polohu a rozlišení. Aplikaci při exportu nech otevřenou. Export ulož do Fotek nebo sdílej, po zavření se z aplikace smaže. Původní klip zůstane.
 
+## Textura filmu
+
+V Nastavení > Obraz vybereš sílu: Vypnutá, Jemná, Střední nebo Výrazná. Textura přidá zrno, změkčí kresbu, rozpije silná světla do okolí a zvedne černou. Barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde, pro úplně čistý log ji vypni.
+
+Na stejném místě je jemné odšumění a vyrovnání tmavých rohů (zatím jen pro objektiv 1×).
+
 ## Co aplikace neumí
 
 - Korekci tmavších a barevně posunutých okrajů objektivu.

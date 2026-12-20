@@ -11,6 +11,10 @@ struct DevelopParams {
     float4 row2;
     uint4 geometry;  // x, y počátek výřezu; z, w rozměr RAW
     uint4 layout;    // x, y poloha červené v mozaice; z = měřítko 1/2; w = 1 pro 4:2:0
+    float4 sensor;   // x, y střed senzoru; z = 1 / (půl úhlopříčky)^2; w = skutečný strop senzoru
+    float4 corners;  // x, y, z = zesvětlení rohů v EV pro r^2, r^4, r^6
+    float4 noise;    // rozptyl šumu = x * jas + y; z = odmocnina z y
+    float4 bias;     // o kolik průměrování šumu posune jas jednotlivých barev
 };
 
 static inline float load(texture2d<uint, access::read> raw, constant DevelopParams &p, int x, int y) {
@@ -55,9 +59,9 @@ static inline float3 binned(texture2d<uint, access::read> raw, constant DevelopP
     return float3(red, green, blue);
 }
 
-// Zelená přepálí první (na hodnotě 1). Bez úpravy by přepaly zfialověly.
-static inline float3 repairHighlights(float3 rgb, float ceiling) {
-    float clipped = smoothstep(0.92f, 0.99f, rgb.y);
+// Zelená přepálí první (na hodnotě `saturation`). Bez úpravy by přepaly zfialověly.
+static inline float3 repairHighlights(float3 rgb, float ceiling, float saturation) {
+    float clipped = smoothstep(0.90f * saturation, 0.97f * saturation, rgb.y);
     float guess = max(rgb.y, min(rgb.x, rgb.z));
     rgb.y = mix(rgb.y, guess, clipped);
     return min(rgb, float3(ceiling));
@@ -78,23 +82,230 @@ static inline float appleLogInverse(float p) {
     return sqrt(max(p, 0.0f) / c) + r0;
 }
 
-// 1. průchod: RAW -> log RGB v cílovém gamutu
+static inline float3 readCamera(texture2d<uint, access::read> raw, constant DevelopParams &p, uint2 gid) {
+    int scale = int(p.layout.z);
+    int x = int(p.geometry.x) + int(gid.x) * scale;
+    int y = int(p.geometry.y) + int(gid.y) * scale;
+    float3 camera = scale == 2 ? binned(raw, p, x, y) : demosaic(raw, p, x, y);
+    return repairHighlights(camera, p.row1.w, p.sensor.w);
+}
+
+// Kolikrát se má zesvětlit bod, který objektiv ztmavil. `size` = kolik bodů senzoru má jeden pixel.
+static inline float cornerGain(constant DevelopParams &p, uint2 gid, float size) {
+    float2 place = float2(p.geometry.xy) + (float2(gid) + 0.5f) * size - p.sensor.xy;
+    float r2 = dot(place, place) * p.sensor.z;
+    return exp2(r2 * (p.corners.x + r2 * (p.corners.y + r2 * p.corners.z)));
+}
+
+static inline float3 toTarget(float3 camera, constant DevelopParams &p, float corner) {
+    float3 linear = float3(dot(p.row0.xyz, camera), dot(p.row1.xyz, camera), dot(p.row2.xyz, camera));
+    return linear * (p.row0.w * corner);
+}
+
+static inline float3 encodeLog(float3 linear) {
+    return clamp(float3(appleLog(linear.x), appleLog(linear.y), appleLog(linear.z)), 0.0f, 1.0f);
+}
+
+// 1. průchod: RAW -> log RGB v cílovém gamutu. Ve w je převrácené zesvětlení rohu,
+// aby zebra poznala přepal senzoru i tam.
 kernel void developRaw(texture2d<uint, access::read> raw [[texture(0)]],
                        texture2d<float, access::write> out [[texture(1)]],
                        constant DevelopParams &p [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    int scale = int(p.layout.z);
-    int x = int(p.geometry.x) + int(gid.x) * scale;
-    int y = int(p.geometry.y) + int(gid.y) * scale;
+    float corner = cornerGain(p, gid, float(p.layout.z));
+    float3 linear = toTarget(readCamera(raw, p, gid), p, corner);
+    out.write(float4(encodeLog(linear), min(1.0f / corner, 1.0f)), gid);
+}
 
-    float3 camera = scale == 2 ? binned(raw, p, x, y) : demosaic(raw, p, x, y);
-    camera = repairHighlights(camera, p.row1.w);
+// MARK: Odšumění a textura filmu
+// Obraz se převede tak, aby měl šum všude sílu 1, a rozloží na jas a barvu v pěti velikostech.
+// V každé se utlumí jen to, co nejde odlišit od šumu. Barva se čistí důkladně,
+// v jasu zůstává jemné zrno, aby obraz nevypadal vyhlazeně.
 
-    float exposure = p.row0.w;
-    float3 linear = float3(dot(p.row0.xyz, camera), dot(p.row1.xyz, camera), dot(p.row2.xyz, camera)) * exposure;
-    float3 encoded = float3(appleLog(linear.x), appleLog(linear.y), appleLog(linear.z));
-    out.write(float4(clamp(encoded, 0.0f, 1.0f), 1.0f), gid);
+// Musí odpovídat struktuře GrainParams v RawProcessor.swift.
+struct GrainParams {
+    float4 threshold; // x jas, y a z barva: energie, kterou má v této velikosti čistý šum
+    float4 keep;      // x = podíl jasového šumu, který zůstane; y = ostrost kresby této velikosti
+};
+
+// Musí odpovídat struktuře FilmParams v RawProcessor.swift.
+struct FilmParams {
+    float4 amount;  // x = zrno, y = záře kolem světel, z = zvednutí černé, w = bodů senzoru na pixel
+    float4 place;   // posun a převrácení vzorku zrna, v každém snímku jiné
+};
+
+static inline float3 evenNoise(float3 x, constant DevelopParams &p) {
+    // Pod nulou pokračuje přímkou, aby se šum v černé neořízl a černá se neposunula.
+    float3 curve = 2.0f / p.noise.x * (sqrt(p.noise.x * max(x, 0.0f) + p.noise.y) - p.noise.z);
+    return select(x / p.noise.z, curve, x > 0.0f);
+}
+
+static inline float3 evenNoiseInverse(float3 u, constant DevelopParams &p) {
+    float3 root = p.noise.x * u * 0.5f + p.noise.z;
+    float3 curve = (root * root - p.noise.y) / p.noise.x;
+    return select(u * p.noise.z, curve, u > 0.0f) + p.bias.xyz * clamp((u + 1.0f) * 0.5f, 0.0f, 1.0f);
+}
+
+static inline float3 joinColor(float3 c) {
+    float green = c.x - (c.y + c.z) * 0.25f;
+    return float3(c.y + green, green, c.z + green);
+}
+
+kernel void developEven(texture2d<uint, access::read> raw [[texture(0)]],
+                        texture2d<float, access::write> out [[texture(1)]],
+                        constant DevelopParams &p [[buffer(0)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    float3 u = evenNoise(readCamera(raw, p, gid), p);
+    out.write(float4((u.x + 2.0f * u.y + u.z) * 0.25f, u.x - u.y, u.z - u.y, 1.0f), gid);
+}
+
+kernel void halveImage(texture2d<float, access::read> in [[texture(0)]],
+                       texture2d<float, access::write> out [[texture(1)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    uint2 at = gid * 2u;
+    float4 sum = in.read(at) + in.read(at + uint2(1, 0)) + in.read(at + uint2(0, 1)) + in.read(at + uint2(1, 1));
+    out.write(sum * 0.25f, gid);
+}
+
+// Hrubší obraz v místě jemnějšího bodu.
+static inline float3 coarser(texture2d<float> image, float2 at) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 size = float2(image.get_width(), image.get_height());
+    return image.sample(smooth, (at + 0.5f) * 0.5f / size).xyz;
+}
+
+static inline float3 withoutNoise(texture2d<float> fine, texture2d<float> coarse, texture2d<float> clean,
+                                  constant GrainParams &g, uint2 gid) {
+    int2 last = int2(int(fine.get_width()) - 1, int(fine.get_height()) - 1);
+    int2 at = int2(gid);
+    float3 detail = fine.read(gid).xyz - coarser(coarse, float2(gid));
+    float3 energy = 2.0f * detail * detail;
+    const int2 around[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (int i = 0; i < 4; i++) {
+        int2 q = clamp(at + around[i], int2(0), last);
+        float3 d = fine.read(uint2(q)).xyz - coarser(coarse, float2(q));
+        energy += d * d;
+    }
+    energy /= 6.0f;
+    float3 gain = clamp((energy - g.threshold.xyz) / (energy + 1e-6f), 0.0f, 1.0f);
+    gain.x = max(gain.x, g.keep.x);
+    return coarser(clean, float2(gid)) + detail * gain * g.keep.y;
+}
+
+kernel void cleanLevel(texture2d<float> fine [[texture(0)]],
+                       texture2d<float> coarse [[texture(1)]],
+                       texture2d<float> clean [[texture(2)]],
+                       texture2d<float, access::write> out [[texture(3)]],
+                       constant GrainParams &g [[buffer(1)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    out.write(float4(withoutNoise(fine, coarse, clean, g, gid), 1.0f), gid);
+}
+
+// Silná světla v malém obrazu (šestnáctina), z nich vznikne záře.
+kernel void glowSource(texture2d<float, access::read> in [[texture(0)]],
+                       texture2d<float, access::write> out [[texture(1)]],
+                       constant DevelopParams &p [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    float3 camera = evenNoiseInverse(joinColor(in.read(gid).xyz), p);
+    float3 light = toTarget(camera, p, cornerGain(p, gid, float(p.layout.z) * 16.0f));
+    float over = clamp(max(light.x, max(light.y, light.z)) - 0.9f, 0.0f, 6.0f);
+    out.write(float4(over, over, 0.0f, 1.0f), gid);
+}
+
+// Úzké a široké rozostření naráz, nejdřív vodorovně, pak svisle. Druhý krok obojí smíchá.
+kernel void glowBlur(texture2d<float, access::read> in [[texture(0)]],
+                     texture2d<float, access::write> out [[texture(1)]],
+                     constant uint &vertical [[buffer(1)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    float scale = float(max(in.get_width(), in.get_height())) / 252.0f;
+    float2 sigma = max(float2(1.6f, 5.0f) * scale, 0.4f);
+    int reach = int(ceil(sigma.y * 3.0f));
+    int2 last = int2(int(in.get_width()) - 1, int(in.get_height()) - 1);
+    float2 sum = float2(0.0f), weight = float2(0.0f);
+    for (int i = -reach; i <= reach; i++) {
+        int2 q = clamp(int2(gid) + (vertical == 1 ? int2(0, i) : int2(i, 0)), int2(0), last);
+        float2 w = exp(-0.5f * float(i * i) / (sigma * sigma));
+        sum += w * in.read(uint2(q)).xy;
+        weight += w;
+    }
+    float2 result = sum / weight;
+    if (vertical == 1) { result.x = result.x * 0.6f + result.y * 0.4f; }
+    out.write(float4(result, 0.0f, 1.0f), gid);
+}
+
+static inline uint scramble(uint v) {
+    v ^= v >> 16; v *= 0x7feb352du;
+    v ^= v >> 15; v *= 0x846ca68bu;
+    return v ^ (v >> 16);
+}
+
+static inline float4 randomFour(uint2 at, uint layer) {
+    uint a = scramble(at.x + scramble(at.y + scramble(layer + 17u)));
+    uint b = scramble(a + 0x9e3779b9u);
+    uint4 bits = uint4(a & 0xffffu, a >> 16, b & 0xffffu, b >> 16);
+    return (float4(bits) / 65535.0f - 0.5f) * 3.4641f; // rozptyl 1
+}
+
+// Vzorek filmového zrna, spočítá se jednou. Na krajích navazuje sám na sebe.
+// Zrno má dvě velikosti a tři barevné vrstvy, které jsou si z větší části podobné.
+kernel void makeGrain(texture2d<float, access::write> out [[texture(0)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    uint size = out.get_width();
+    if (gid.x >= size || gid.y >= out.get_height()) { return; }
+    float4 small = float4(0.0f), large = float4(0.0f);
+    float smallPower = 0.0f, largePower = 0.0f;
+    for (int y = -7; y <= 7; y++) {
+        for (int x = -7; x <= 7; x++) {
+            uint2 q = uint2(int2(gid) + int2(x, y) + int(size)) % size;
+            float r2 = float(x * x + y * y);
+            float a = exp(-r2 / (2.0f * 1.3f * 1.3f)), b = exp(-r2 / (2.0f * 2.6f * 2.6f));
+            small += a * randomFour(q, 0u);
+            large += b * randomFour(q, 1u);
+            smallPower += a * a;
+            largePower += b * b;
+        }
+    }
+    float4 mixed = 0.65f * small / sqrt(smallPower) + 0.76f * large / sqrt(largePower);
+    out.write(float4(0.867f * mixed.w + 0.498f * mixed.xyz, 1.0f), gid);
+}
+
+kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
+                        texture2d<float> coarse [[texture(1)]],
+                        texture2d<float> clean [[texture(2)]],
+                        texture2d<float, access::write> out [[texture(3)]],
+                        texture2d<float> glow [[texture(4)]],
+                        texture2d<float> grain [[texture(5)]],
+                        constant DevelopParams &p [[buffer(0)]],
+                        constant GrainParams &g [[buffer(1)]],
+                        constant FilmParams &film [[buffer(2)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    float corner = cornerGain(p, gid, float(p.layout.z));
+    float3 camera = evenNoiseInverse(joinColor(withoutNoise(fine, coarse, clean, g, gid)), p);
+    float3 linear = toTarget(camera, p, corner);
+    if (film.amount.x > 0.0f) {
+        // Světlo odražené od podložky filmu se vrací hlavně do červené vrstvy.
+        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+        float2 uv = (float2(gid) + 0.5f) / float2(out.get_width(), out.get_height());
+        linear += glow.sample(smooth, uv).x * film.amount.y * float3(1.0f, 0.32f, 0.08f);
+        linear += film.amount.z;
+    }
+    float3 encoded = encodeLog(linear);
+    if (film.amount.x > 0.0f) {
+        constexpr sampler tiled(filter::linear, address::repeat);
+        float2 at = (float2(gid) + 0.5f) * film.amount.w * film.place.zw / float(grain.get_width()) + film.place.xy;
+        float tone = (encoded.x + encoded.y + encoded.z) / 3.0f;
+        // V hlubokých stínech a ve světlech je zrno slabší.
+        float strength = (0.6f + 0.4f * smoothstep(0.15f, 0.4f, tone)) * (1.0f - 0.35f * smoothstep(0.6f, 0.95f, tone));
+        encoded = clamp(encoded + grain.sample(tiled, at).xyz * strength * film.amount.x, 0.0f, 1.0f);
+    }
+    out.write(float4(encoded, min(1.0f / corner, 1.0f)), gid);
 }
 
 static inline float lumaOf(float3 c) { return dot(c, float3(0.2627f, 0.6780f, 0.0593f)); }
@@ -138,12 +349,13 @@ kernel void makeMonitor(texture2d<float, access::read> rgb [[texture(0)]],
                         constant uint &factor [[buffer(1)]],
                         uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    float3 sum = float3(0.0f);
+    float4 sum = float4(0.0f);
     for (uint y = 0; y < factor; y++) {
-        for (uint x = 0; x < factor; x++) { sum += rgb.read(gid * factor + uint2(x, y)).xyz; }
+        for (uint x = 0; x < factor; x++) { sum += rgb.read(gid * factor + uint2(x, y)); }
     }
-    float3 c = sum / float(factor * factor);
-    out.write(float4(c, 1.0f), gid);
+    sum /= float(factor * factor);
+    float3 c = sum.xyz;
+    out.write(sum, gid);
     uint4 bin = min(uint4(float4(c, lumaOf(c)) * 128.0f), 127u);
     for (uint i = 0; i < 4; i++) {
         atomic_fetch_add_explicit(&histogram[i * 128u + bin[i]], 1u, memory_order_relaxed);
@@ -184,9 +396,10 @@ static inline float2 toSensor(float2 uv, uint quarterTurns) {
 }
 
 // Barvy podle odstupu od střední šedé v clonách.
-static inline float3 falseColor(float luminance, float clip) {
-    if (luminance >= clip * 0.95f) { return float3(1.0f, 0.10f, 0.10f); }  // přepal
-    if (luminance >= clip * 0.70f) { return float3(1.0f, 0.55f, 0.10f); }  // méně než 1/2 EV rezervy
+// `exposure` je jas ještě před zesvětlením rohů, podle něj se pozná přepal senzoru.
+static inline float3 falseColor(float luminance, float exposure, float clip) {
+    if (exposure >= clip * 0.95f) { return float3(1.0f, 0.10f, 0.10f); }  // přepal
+    if (exposure >= clip * 0.70f) { return float3(1.0f, 0.55f, 0.10f); }  // méně než 1/2 EV rezervy
     float ev = log2(max(luminance, 1e-5f) / 0.18f);
     if (ev < -6.0f) { return float3(0.35f, 0.10f, 0.55f); }                // ztracené stíny
     if (ev < -4.0f) { return float3(0.10f, 0.25f, 0.80f); }                // hluboké stíny
@@ -203,9 +416,11 @@ fragment float4 monitorFragment(VertexOut in [[stage_in]],
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     float2 uv = (in.uv - 0.5f) / p.values.z + 0.5f;
     uv = toSensor(uv, p.options.w);
-    float3 encoded = image.sample(smooth, uv).xyz;
+    float4 picture = image.sample(smooth, uv);
+    float3 encoded = picture.xyz;
     float3 linear = float3(appleLogInverse(encoded.x), appleLogInverse(encoded.y), appleLogInverse(encoded.z));
     float luminance = lumaOf(linear);
+    float exposure = luminance * picture.w;
 
     float3 color;
     if (p.options.x == 0) {
@@ -214,7 +429,7 @@ fragment float4 monitorFragment(VertexOut in [[stage_in]],
         float size = float(lut.get_width());
         color = lut.sample(smooth, clamp(encoded, 0.0f, 1.0f) * (size - 1.0f) / size + 0.5f / size).xyz;
     } else if (p.options.x == 3) {
-        color = falseColor(luminance, p.values.y);
+        color = falseColor(luminance, exposure, p.values.y);
     } else {
         float3 x = max(float3(dot(p.row0.xyz, linear), dot(p.row1.xyz, linear), dot(p.row2.xyz, linear)), 0.0f) * 1.2f;
         x = min(x * (1.0f + x / 36.0f) / (1.0f + x), 1.0f); // měkké stlačení světel
@@ -230,7 +445,7 @@ fragment float4 monitorFragment(VertexOut in [[stage_in]],
         float edge = length(float2(r - l, b - t));
         color = mix(color, float3(0.15f, 1.0f, 0.35f), smoothstep(0.05f, 0.09f, edge));
     }
-    if (p.options.y == 1 && luminance >= p.values.x) { // běžící šrafy
+    if (p.options.y == 1 && exposure >= p.values.x) { // běžící šrafy
         float stripe = fract((in.position.x + in.position.y) / 18.0f + p.values.w);
         color = stripe < 0.45f ? float3(0.0f) : color;
     }
