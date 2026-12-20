@@ -18,11 +18,12 @@ extension Color {
 
 /// Která lišta je otevřená nad spodním okrajem obrazu.
 enum Panel: Equatable {
-    case shutter, iso, white, focus, guide, view, presets
+    case shutter, iso, white, focus, guide, view, presets, slate, ghost
 }
 
 struct CameraScreen: View {
     @StateObject private var engine = CameraEngine()
+    @StateObject private var ghost = Ghost()
     @State private var panel: Panel?
     /// Čistý režim: zůstane jen obraz, výřez s mřížkou, záznam a časový kód.
     @State private var clean = false
@@ -126,6 +127,8 @@ struct CameraScreen: View {
                 PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered)
                     .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
                 Group {
+                    // Zůstává i v čistém režimu, stejně jako mřížka a výřez.
+                    if ghost.on { GhostOverlay(engine: engine, ghost: ghost, width: width, height: height) }
                     if engine.settings.guide {
                         GuideOverlay(aspect: engine.settings.guideAspect, dim: engine.settings.guideDim,
                                      line: engine.settings.guideLine)
@@ -161,11 +164,39 @@ struct CameraScreen: View {
                         .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .bottomLeading) { if !clean && panel == nil { filmButton.padding(8) } }
+            .overlay(alignment: .bottomLeading) { if !clean && panel == nil { cornerButtons(tall: upright).padding(8) } }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
             .overlay(alignment: .bottom) { openPanel }
             .overlay { phaseCover }
         }
+    }
+
+    /// Na výšku by se klapka vedle filmu nevešla, je proto nad ním.
+    @ViewBuilder private func cornerButtons(tall: Bool) -> some View {
+        if tall {
+            VStack(alignment: .leading, spacing: 8) {
+                slateButton
+                HStack(spacing: 8) { filmButton; ghostButton }
+            }
+        } else {
+            HStack(spacing: 8) { filmButton; ghostButton; slateButton }
+        }
+    }
+
+    /// Při záznamu ukazuje, co se točí, přepsat jde až potom.
+    private var slateButton: some View {
+        SlateButton(slate: engine.settings.slate) { open(.slate) }.disabled(engine.isRecording)
+    }
+
+    private var ghostButton: some View {
+        ToolButton("Návaznost", icon: "square.on.square.dashed", on: ghost.on, hold: {
+            ghost.on = true
+            open(.ghost)
+        }) {
+            ghost.on.toggle()
+            if ghost.on { open(.ghost) }
+        }
+        .fixedSize()
     }
 
     private var badges: some View {
@@ -581,6 +612,8 @@ struct CameraScreen: View {
                 case .guide: GuidePanel(settings: $engine.settings)
                 case .view: ViewPanel(engine: engine)
                 case .presets: PresetsPanel(engine: engine) { closePanel() }
+                case .slate: SlatePanel(settings: $engine.settings)
+                case .ghost: GhostPanel(ghost: ghost)
                 }
                 Button { closePanel() } label: {
                     Image(systemName: "xmark")

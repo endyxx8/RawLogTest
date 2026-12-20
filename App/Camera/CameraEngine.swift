@@ -639,17 +639,25 @@ final class CameraEngine: NSObject, ObservableObject {
                                     gpu[gpu.count / 2], gpu[gpu.count - 1]))
             }
             var text = "Záznam se nepovedl: \(error?.localizedDescription ?? "")"
+            var kept = false, moved = false
             if let recorder = take.recorder {
                 lines.append("Zahozeno kvůli grafice \(take.busyGPU), kvůli bufferu \(take.noBuffer)")
                 lines.append("Zapsáno \(recorder.written), zopakováno \(recorder.filled), "
                     + "enkodér nestíhal \(recorder.rejected)x, zvukových bloků \(recorder.audioBuffers)")
                 if error == nil {
                     lines += await LogTags.readBack(recorder.url)
-                    text = s.destination == .app ? "Klip uložen do galerie"
-                        : (await self.addToPhotos(recorder.url, move: true)).text
+                    kept = true
+                    if s.destination == .app {
+                        text = "Klip uložen do galerie"
+                    } else {
+                        let result = await self.addToPhotos(recorder.url, move: true)
+                        text = result.text
+                        moved = result.saved
+                    }
                     if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
                     if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
                 } else if await ClipRescue.rescue(recorder.url) != nil {
+                    kept = true
                     text = "Záznam se přerušil, zachráněná část je v galerii"
                 } else {
                     try? FileManager.default.removeItem(at: recorder.url)
@@ -658,9 +666,10 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             if let error = error ?? take.error { lines.append("CHYBA: \(error.localizedDescription)") }
             lines.append("Teplota telefonu: \(Self.thermalName(ProcessInfo.processInfo.thermalState))")
-            let final = lines, summary = text
+            let final = lines, summary = text, clipKept = kept, inPhotos = moved
             self.ui {
                 self.isSaving = false
+                self.updateSlate(after: take, kept: clipKept, inPhotos: inPhotos)
                 self.addToReport(final)
                 self.say(summary)
                 self.refreshClips()
@@ -671,6 +680,18 @@ final class CameraEngine: NSObject, ObservableObject {
                 UIApplication.shared.endBackgroundTask(background)
             }
         }
+    }
+
+    /// Natočený klip posune klapku na další pokus, nepovedený po sobě nenechá ani údaje.
+    private func updateSlate(after take: Take, kept: Bool, inPhotos: Bool) {
+        let slate = take.settings.slate
+        guard slate.on, let name = take.recorder?.url.lastPathComponent else { return }
+        guard kept else {
+            ClipNotes.shared.remove(name)
+            return
+        }
+        if inPhotos { ClipNotes.shared[name].inPhotos = true }
+        settings.slate.advance(past: slate.note)
     }
 
     private func probeSummary() async -> String {
@@ -860,7 +881,8 @@ final class CameraEngine: NSObject, ObservableObject {
         }
         let recorder = try ClipRecorder(
             // Název je ve Fotkách vidět vždycky, proto je v něm i křivka.
-            url: Self.folder.appendingPathComponent("RawLog_\(Self.stamp())_\(s.profile.fileTag).mov"), codec: s.codec,
+            url: Self.folder.appendingPathComponent(
+                ClipName.make(stamp: Self.stamp(), slate: s.slate, profile: s.profile)), codec: s.codec,
             target: s.profile, width: width, height: height, rate: s.rate, megabits: s.megabits,
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
@@ -868,6 +890,11 @@ final class CameraEngine: NSObject, ObservableObject {
                 + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
             audioSettings: take.audioSettings)
         take.recorder = recorder
+        if s.slate.on {
+            // Hned, aby údaje zůstaly i klipu zachráněnému po pádu.
+            let name = recorder.url.lastPathComponent, note = s.slate.note
+            ui { ClipNotes.shared[name] = note }
+        }
         writing.async { self.audioTarget = recorder }
     }
 
@@ -992,6 +1019,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 // Nečitelný soubor se nemaže, o tom ať rozhodne člověk.
                 ClipRescue.close(url)
                 self.rescued = summary
+                if length != nil { self.settings.slate.advance(past: ClipNotes.shared[url.lastPathComponent]) }
                 self.addToReport(final)
                 self.refreshClips()
             }
@@ -1000,12 +1028,15 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func refreshClips() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        clips = files.filter { $0.pathExtension == "mov" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        // Řadí se podle času v názvu, klapka před ním by pořadí zpřeházela.
+        clips = files.filter { $0.pathExtension == "mov" }
+            .sorted { ClipName.sortKey($0.lastPathComponent) > ClipName.sortKey($1.lastPathComponent) }
     }
 
     func delete(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
         savedClips.remove(url.lastPathComponent)
+        ClipNotes.shared.remove(url.lastPathComponent)
         UserDefaults.standard.set(Array(savedClips), forKey: "savedClips")
         refreshClips()
         refreshFreeSpace()

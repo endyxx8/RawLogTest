@@ -246,6 +246,12 @@ struct CameraSettings: Codable, Equatable {
         set { strengthChoice = newValue }
     }
 
+    private var slateChoice: Slate?
+    var slate: Slate {
+        get { slateChoice ?? Slate() }
+        set { slateChoice = newValue }
+    }
+
     init() {}
 
     private static let key = "settings.v1"
