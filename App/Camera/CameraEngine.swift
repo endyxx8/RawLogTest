@@ -55,6 +55,10 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var bias: Float = 0
     @Published private(set) var white = WhiteBalance.auto
     @Published private(set) var focus = Focus.auto
+    /// Uložená místa ostrosti. Platí jen pro objektiv, na kterém vznikla.
+    @Published private(set) var focusMarks: [FocusMark: Float] = [:]
+    /// Kam objektiv zrovna plynule přejíždí.
+    @Published private(set) var pulling: FocusMark?
     @Published var photosError: String?
     @Published var loupe = false { didSet { monitor.loupe = loupe } }
 
@@ -107,6 +111,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var started = false
     private var audioSettings: [String: Any]?
     private var messageID = 0
+    private var pullID = 0
     private var exposureTouched = Date.distantPast
     #if targetEnvironment(simulator)
     private let demo = DemoCamera()
@@ -343,6 +348,9 @@ final class CameraEngine: NSObject, ObservableObject {
     func select(_ next: Lens) {
         guard phase == .ready, !isRecording, next != lens else { return }
         lens = next
+        endPull()
+        device { self.hardware.stopPull() }
+        focusMarks = [:]
         if case .manual = focus { focus = .auto }
         reconfigure(to: next)
     }
@@ -422,6 +430,7 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func applyFocus() {
+        endPull()
         let focus = focus
         device { try self.hardware.setFocus(focus) }
     }
@@ -430,8 +439,104 @@ final class CameraEngine: NSObject, ObservableObject {
     func focus(at point: CGPoint) {
         guard phase == .ready else { return }
         focus = .locked
+        endPull()
         let moveExposure = shutter == .auto && !(isRecording && settings.lockExposureOnRecord)
         device { try self.hardware.focus(at: point, exposure: moveExposure) }
+    }
+
+    // MARK: Plynulé přeostření
+
+    /// Některé objektivy mají pevné ostření a poloha se jim nastavit nedá.
+    var canSetLens: Bool {
+        #if targetEnvironment(simulator)
+        return true // ať jde lišta vyzkoušet i bez kamery
+        #else
+        return lens?.device.isLockingFocusWithCustomLensPositionSupported ?? false
+        #endif
+    }
+
+    func saveFocus(_ mark: FocusMark) {
+        guard canSetLens else { return }
+        if let camera = lens?.device {
+            focusMarks[mark] = camera.lensPosition
+        } else if case .manual(let position) = focus {
+            focusMarks[mark] = position
+        } else {
+            focusMarks[mark] = liveLens
+        }
+    }
+
+    func pullFocus(to mark: FocusMark, duration: Double) {
+        guard phase == .ready, canSetLens, let target = focusMarks[mark] else { return }
+        // Cíl platí hned: kdyby přejezd přerušilo přenastavení kamery, objektiv skončí na něm.
+        focus = .manual(target)
+        #if targetEnvironment(simulator)
+        liveLens = target
+        #else
+        endPull()
+        pulling = mark
+        let id = pullID
+        device {
+            self.hardware.pullFocus(to: target, duration: duration) { error in
+                self.ui { if self.pullID == id { self.pulling = nil } }
+                if let error { self.say(error.localizedDescription) }
+            }
+        }
+        #endif
+    }
+
+    /// Přejezd v kameře ukončí sám další povel k ostření, tady se srovná jen rozhraní.
+    private func endPull() {
+        pullID += 1
+        if pulling != nil { pulling = nil }
+    }
+
+    // MARK: Předvolby
+
+    func preset(named name: String) -> Preset {
+        Preset(name: name, settings: settings, shutter: shutter, iso: isoLocked, white: white)
+    }
+
+    func apply(_ preset: Preset) {
+        guard phase == .ready, !isRecording, !isSaving else { return }
+        if let value = preset.shutterValue { shutter = value }
+        if let value = preset.iso { isoLocked = usableISO(value) }
+        if shutter == .auto { isoLocked = nil }
+        if let value = preset.whiteValue { white = value }
+
+        // Nastavení se mění najednou, aby se kamera přestavěla nejvýš jednou.
+        let old = settings
+        let next = preset.settings(from: old, codecs: codecs, hasLUT: lutName != nil)
+        settings = next
+        pushRecipe() // bílá se musí propsat, i když se nastavení nezměnilo
+        // Po změně snímkové frekvence nastaví expozici a bílou až přestavěná kamera.
+        if next.rate == old.rate {
+            applyExposure()
+            applyWhite()
+        }
+
+        var text = "Předvolba \(preset.name)"
+        if let codec = preset.codec, codec != next.codec {
+            text += ". \(codec.rawValue) tu není, kodek je \(next.codec.rawValue)"
+        }
+        if preset.monitor == .lut, next.monitor != .lut { text += ". Chybí LUT, náhled je \(next.monitor.rawValue)" }
+        say(text)
+    }
+
+    /// Je kamera právě nastavená přesně podle předvolby?
+    func matches(_ preset: Preset) -> Bool {
+        guard preset.settings(from: settings, codecs: codecs, hasLUT: lutName != nil) == settings else { return false }
+        if let value = preset.shutterValue, value != shutter { return false }
+        if let value = preset.iso, usableISO(value) != isoLocked { return false }
+        if let value = preset.whiteValue, value != white { return false }
+        return true
+    }
+
+    /// ISO z předvolby v mezích současného objektivu. Nula znamená automatiku.
+    private func usableISO(_ value: Float) -> Float? {
+        guard value > 0 else { return nil }
+        let range = isoRange
+        return min(max(value, range.lowerBound), range.upperBound)
     }
 
     private func device(_ action: @escaping () throws -> Void) {
