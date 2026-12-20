@@ -64,4 +64,29 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(format("24 fps · Open Gate 4K").waitForExistence(timeout: 5), "předvolba nezměnila formát")
         XCTAssertTrue(guide.isSelected, "výřez se nezapnul")
     }
+
+    /// Celá cesta galerií: přehrát, přepnout vzhled, vyexportovat. Klipy tam nechal simulator.sh.
+    func testPlayerAndExport() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "landscape-player"]
+        app.launch()
+
+        func any(_ start: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+        }
+        let export = app.buttons["Exportovat video"]
+        XCTAssertTrue(export.waitForExistence(timeout: 60), "přehrávač se neotevřel")
+        app.buttons["Log"].tap()
+        app.buttons["Rec.709"].tap()
+        export.tap()
+        XCTAssertTrue(app.buttons["1920"].waitForExistence(timeout: 20), "chybí nastavení exportu")
+        app.buttons["16:9"].tap()
+        app.buttons["1920"].tap()
+        app.swipeUp()
+        app.buttons["Exportovat"].tap()
+        XCTAssertTrue(any("Hotovo ·").waitForExistence(timeout: 180), "export nedoběhl")
+        app.swipeDown()
+        app.buttons["Zavřít"].firstMatch.tap()
+    }
 }

@@ -60,6 +60,15 @@ struct LibraryView: View {
                 // Dokud není otevřený přehrávač ani export, jde zbytky po minulých exportech bezpečně smazat.
                 if playing == nil, exporting == nil { ExportFolder.clean() }
             }
+            #if targetEnvironment(simulator)
+            .task {
+                let name = DemoScript.name ?? ""
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let clip = engine.clips.first.map({ PlayableClip(url: $0) }) else { return }
+                if name.hasSuffix("player") { playing = clip }
+                if name.hasSuffix("exportsheet") { exporting = clip }
+            }
+            #endif
             .alert("Uložení do Fotek", isPresented: Binding(
                 get: { engine.photosError != nil && playing == nil }, set: { if !$0 { engine.photosError = nil } })) {
                 Button("OK") {}

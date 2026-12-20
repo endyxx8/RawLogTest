@@ -35,7 +35,7 @@ for name in landscape landscape-guide landscape-presets landscape-focus landscap
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 
-for name in record record-appleLog; do
+for name in record record-appleLog record-portrait; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -49,6 +49,23 @@ xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo portrait-li
 sleep 8
 xcrun simctl io "$DEVICE" screenshot shots/library.png
 cp "$DATA"/Documents/*.mov shots/ || true
+
+# Export všemi způsoby, výsledky se porovnávají se známou scénou.
+xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo export > /dev/null
+wait_for "$DATA/Documents/export.txt" "KONEC EXPORTU" 240 || true
+cat "$DATA/Documents/export.txt" || true
+mkdir -p shots/export
+cp "$DATA/Documents/export.txt" "$DATA"/Documents/export/* shots/export/ || true
+
+for name in landscape-player portrait-player landscape-exportsheet portrait-exportsheet; do
+  rm -f "$DATA/Documents/RawLog-diagnostika.txt"
+  xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
+  wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
+  sleep 3
+  xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
+done
+xcrun simctl spawn "$DEVICE" log show --last 3m --style compact \
+  --predicate 'eventMessage CONTAINS "RawLog prehravac"' | tee shots/player.txt || true
 find ~/Library/Logs/DiagnosticReports -name "RawLog*" -exec cp {} shots/ \; 2>/dev/null || true
 ls -l shots
 

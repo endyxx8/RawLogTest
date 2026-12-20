@@ -48,7 +48,11 @@ Barvy ve false color: zelená je střední šedá, růžová světlá pleť, ora
 
 ## Klipy
 
-Klipy se ukládají do galerie v aplikaci, kde je u každého vidět log, kodek a rozlišení přečtené ze souboru. Log je i v názvu souboru. Tlačítkem **Uložit do Fotek** zkopíruješ jeden, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
+Klipy se ukládají do galerie v aplikaci, kde je u každého vidět log, kodek a rozlišení přečtené ze souboru. Log je i v názvu souboru. Tlačítkem se šipkou uložíš klip do Fotek, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
+
+Klepnutím klip přehraješ v normálních barvách. Dole přepneš mezi Rec.709, svou LUT a původním logem, soubor se tím nemění.
+
+**Exportovat video** vyrobí hotové video pro sdílení: vybereš vzhled, výřez (2.39:1, 16:9, 9:16 a další), jeho polohu a rozlišení. Aplikaci při exportu nech otevřenou. Export ulož do Fotek nebo sdílej, po zavření se z aplikace smaže. Původní klip zůstane.
 
 ## Co aplikace neumí
 

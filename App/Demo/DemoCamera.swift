@@ -138,7 +138,7 @@ enum DemoScript {
         default: break
         }
         engine.settings = s
-        let landscape = !name.hasPrefix("portrait")
+        let landscape = !name.contains("portrait")
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
         }
@@ -146,6 +146,47 @@ enum DemoScript {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { engine.startRecording() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { engine.stopRecording() }
         }
+        if name == "export" { Task.detached { await exportSamples() } }
+    }
+
+    /// Vyexportuje natočené klipy všemi způsoby, aby šly barvy a ořez porovnat se známou scénou.
+    private static func exportSamples() async {
+        let files = FileManager.default
+        let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = documents.appendingPathComponent("export")
+        try? files.removeItem(at: folder)
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let clips = ((try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "mov" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+        var jobs: [(String, Int, ExportOptions)] = []
+        jobs.append(("full709", 0, ExportOptions(look: .rec709, aspect: nil, position: 0.5, longSide: 1920)))
+        jobs.append(("scope709", 0, ExportOptions(look: .rec709, aspect: .scope, position: 0.75, longSide: nil)))
+        jobs.append(("log", 0, ExportOptions(look: .log, aspect: .wide, position: 0.5, longSide: 1920)))
+        jobs.append(("lut", 0, ExportOptions(look: .lut, aspect: nil, position: 0.5, longSide: 1920)))
+        jobs.append(("log1_709", 1, ExportOptions(look: .rec709, aspect: nil, position: 0.5, longSide: 1920)))
+        jobs.append(("portrait709", 2, ExportOptions(look: .rec709, aspect: .vertical, position: 0.5, longSide: 1920)))
+        // Obrací hodnoty, takže se pozná, že se LUT opravdu použil.
+        let negative = "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0"
+
+        var lines: [String] = []
+        for (name, index, options) in jobs {
+            guard index < clips.count else {
+                lines.append("\(name): CHYBA: chybí klip")
+                continue
+            }
+            do {
+                let start = Date()
+                let result = try await VideoExporter.export(clips[index], options: options, lut: CubeLUT(text: negative))
+                try files.moveItem(at: result, to: folder.appendingPathComponent(name + ".mov"))
+                lines.append(String(format: "%@: %@ za %.1f s", name, result.lastPathComponent, Date().timeIntervalSince(start)))
+            } catch {
+                lines.append("\(name): CHYBA: \(error.localizedDescription)")
+            }
+        }
+        lines.append("KONEC EXPORTU")
+        try? lines.joined(separator: "\n").write(to: documents.appendingPathComponent("export.txt"),
+                                                 atomically: true, encoding: .utf8)
     }
 }
 #endif

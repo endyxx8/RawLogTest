@@ -62,7 +62,7 @@ struct CameraScreen: View {
             #if targetEnvironment(simulator)
             let name = DemoScript.name ?? ""
             if name.hasSuffix("settings") { showSettings = true }
-            if name.hasSuffix("library") { showLibrary = true }
+            if ["library", "player", "exportsheet"].contains(where: { name.hasSuffix($0) }) { showLibrary = true }
             if name.hasSuffix("guide") { panel = .guide }
             if name.hasSuffix("iso") { panel = .iso }
             if name.hasSuffix("presets") { panel = .presets }
