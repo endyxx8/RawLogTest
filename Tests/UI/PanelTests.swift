@@ -52,6 +52,11 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(format("25 fps · 4K 16:9").waitForExistence(timeout: 5), "předvolba nezměnila formát")
         XCTAssertFalse(guide.isSelected, "výřez měl zmizet")
 
+        for (now, next) in [("Bez filmu", "8mm"), ("8mm", "16mm"), ("16mm", "35mm"), ("35mm", "70mm"), ("70mm", "Bez filmu")] {
+            app.buttons["Film, " + now].tap()
+            XCTAssertTrue(app.buttons["Film, " + next].waitForExistence(timeout: 5), "film se nepřepnul na \(next)")
+        }
+
         app.buttons["Čistý režim"].tap()
         XCTAssertTrue(app.buttons["Nastavení"].waitForNonExistence(timeout: 3), "ovládání nezmizelo")
         XCTAssertTrue(app.buttons["Spustit záznam"].isHittable, "v čistém režimu chybí záznam")

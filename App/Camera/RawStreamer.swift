@@ -74,6 +74,8 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var maxInFlight = 3
     private var pixelFormat: OSType = 0
     private var pending: [Int64: PhotoProxy] = [:]
+    /// Snímky, které už přišly, jen je iOS ještě neuzavřel. Další kvůli nim čekat nemusí.
+    private var arrived: Set<Int64> = []
     private var stats = StreamStats()
     private var onFrame: ((RawFrame) -> Void)?
     private var onFailure: ((String) -> Void)?
@@ -110,7 +112,10 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 let lost = self.pending.keys.filter { stuck.contains($0) }
                 guard !lost.isEmpty else { return }
                 self.stats.lastError = "\(lost.count) snímků se nedokončilo"
-                lost.forEach { self.pending[$0] = nil }
+                lost.forEach {
+                    self.pending[$0] = nil
+                    self.arrived.remove($0)
+                }
                 self.finishIfDrained()
             }
         }
@@ -132,7 +137,7 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                        from connection: AVCaptureConnection) {
         guard running else { return }
         stats.sensorFrames += 1
-        guard pending.count < maxInFlight else {
+        guard pending.count - arrived.count < maxInFlight, pending.count < maxInFlight + 2 else {
             stats.skippedBusy += 1
             return
         }
@@ -143,7 +148,7 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
         let id = settings.uniqueID
         let proxy = PhotoProxy(
-            onPhoto: { [weak self] photo, error in self?.received(photo, error: error) },
+            onPhoto: { [weak self] photo, error in self?.received(id, photo, error: error) },
             onFinish: { [weak self] error in self?.finished(id, error: error) })
         pending[id] = proxy
         do {
@@ -159,9 +164,10 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         }
     }
 
-    private func received(_ photo: AVCapturePhoto, error: Error?) {
+    private func received(_ id: Int64, _ photo: AVCapturePhoto, error: Error?) {
         let now = clock.map { CMClockGetTime($0).seconds }
         queue.async {
+            if self.pending[id] != nil { self.arrived.insert(id) }
             if let error {
                 self.stats.errors += 1
                 self.stats.lastError = error.localizedDescription
@@ -181,6 +187,7 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         queue.async {
             if let error { self.stats.lastError = error.localizedDescription }
             self.pending[id] = nil
+            self.arrived.remove(id)
             self.finishIfDrained()
         }
     }

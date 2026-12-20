@@ -1,7 +1,6 @@
 import AVFoundation
 import AVKit
 import CoreMotion
-import MetalKit
 import SwiftUI
 
 /// Obraz z kamery. Pod náhledem z RAW leží běžný náhled iOS pro režim Kamera.
@@ -16,12 +15,16 @@ struct PreviewSurface: UIViewRepresentable {
     func updateUIView(_ view: Surface, context: Context) {
         view.overscan = overscan
         view.metal.isHidden = showsCamera
-        view.metal.isPaused = showsCamera
+        if engine.monitor.paused != showsCamera { engine.monitor.paused = showsCamera }
         view.setNeedsLayout()
     }
 
+    final class MetalView: UIView {
+        override class var layerClass: AnyClass { CAMetalLayer.self }
+    }
+
     final class Surface: UIView {
-        let metal: MTKView
+        let metal = MetalView()
         private let cameraLayer: AVCaptureVideoPreviewLayer
         private weak var engine: CameraEngine?
         private var observer: NSObjectProtocol?
@@ -29,17 +32,19 @@ struct PreviewSurface: UIViewRepresentable {
 
         init(engine: CameraEngine) {
             self.engine = engine
-            metal = MTKView(frame: .zero, device: engine.monitor.device)
             cameraLayer = AVCaptureVideoPreviewLayer(session: engine.hardware.session)
             super.init(frame: .zero)
             clipsToBounds = true
             backgroundColor = .black
             cameraLayer.videoGravity = .resizeAspectFill
             layer.addSublayer(cameraLayer)
-            metal.delegate = engine.monitor
-            metal.colorPixelFormat = .bgra8Unorm
-            metal.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-            metal.preferredFramesPerSecond = 30
+            metal.isUserInteractionEnabled = false
+            if let layer = metal.layer as? CAMetalLayer {
+                layer.device = engine.monitor.device
+                layer.pixelFormat = .bgra8Unorm
+                layer.isOpaque = true
+                engine.monitor.attach(layer)
+            }
             addSubview(metal)
 
             // Otočení o 180 stupňů nezmění rozměry, layout by o něm nevěděl.
@@ -66,12 +71,16 @@ struct PreviewSurface: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            setNeedsLayout()
             updateOrientation()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
             metal.frame = bounds
+            let scale = window?.screen.scale ?? traitCollection.displayScale
+            engine?.monitor.resize(to: CGSize(width: (bounds.width * scale).rounded(),
+                                              height: (bounds.height * scale).rounded()))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             cameraLayer.frame = bounds.insetBy(dx: -bounds.width * (overscan - 1) / 2,

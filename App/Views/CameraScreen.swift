@@ -160,6 +160,7 @@ struct CameraScreen: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottomLeading) { if !clean && panel == nil { filmButton.padding(8) } }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
             .overlay(alignment: .bottom) { openPanel }
             .overlay { phaseCover }
@@ -304,6 +305,27 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .disabled(engine.isRecording)
         .accessibilityLabel("Předvolby, \(formatText)")
+    }
+
+    /// Každé klepnutí přepne na další formát filmu.
+    private var filmButton: some View {
+        let film = engine.settings.film
+        return Button {
+            engine.settings.film = film.next
+            engine.needsRawMonitor()
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            Label(film.rawValue, systemImage: "film")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(film == .off ? Color.white : Color.accent)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(Color.black.opacity(0.6), in: Capsule())
+                .contentShape(Rectangle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .disabled(engine.isRecording)
+        .accessibilityLabel("Film, \(film.rawValue)")
     }
 
     private var formatText: String {

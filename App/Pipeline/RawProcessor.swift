@@ -225,17 +225,24 @@ final class RawProcessor {
         0.00080, 0.00155, 0.00080, 0.01280, 0.00619, 0.00000, 0.00000, 0.00619, 0.01276,
     ]
     private static let steps = 4
-    /// Kolik jasového šumu zůstane, od nejjemnějšího po nejhrubší. Pod filmovým zrnem ho stačí méně.
+    /// Kolik jasového šumu zůstane, od nejjemnějšího po nejhrubší. S texturou filmu je ho méně
+    /// v nejjemnější velikosti, kde vypadá digitálně, a víc v hrubších, kde připomíná zrno.
     private static let keptGrain: [Float] = [0.6, 0.45, 0.3, 0.2]
-    private static let keptUnderFilm: [Float] = [0.3, 0.25, 0.2, 0.15]
+    private static let keptUnderFilm: [Float] = [0.35, 0.45, 0.35, 0.25]
 
     private static func grain(level: Int, neutral: SIMD3<Double>, binned: Bool, fixes: RawFixes) -> GrainParams {
         var g = GrainParams()
-        let filmed = fixes.film != .off
+        // Červená a modrá se při vyvážení bílé zesilují a šum s nimi.
+        let red = 1 / (neutral.x * neutral.x), blue = 1 / (neutral.z * neutral.z)
+        let table = binned ? binnedNoise : fullNoise
+        let kept = fixes.film != .off ? keptUnderFilm : keptGrain
+        // Polovičnímu obrazu odpovídá měkkost o jednu velikost hrubší.
+        let look = fixes.film.look
+        let softness = (0..<steps).map { i -> Float in
+            let place = i + (binned ? 1 : 0)
+            return place < look.detail.count ? look.detail[place] : 1
+        }
         if fixes.denoise {
-            // Červená a modrá se při vyvážení bílé zesilují a šum s nimi.
-            let red = 1 / (neutral.x * neutral.x), blue = 1 / (neutral.z * neutral.z)
-            let table = binned ? binnedNoise : fullNoise
             let strength: [Double] = [1.6, 4, 4]
             for row in 0..<3 {
                 let i = level * 9 + row * 3
@@ -243,11 +250,13 @@ final class RawProcessor {
                 g.threshold[row] = Float(energy * strength[row])
             }
         }
-        let kept = filmed ? keptUnderFilm : keptGrain
-        // Polovičnímu obrazu odpovídá měkkost o jednu velikost hrubší.
-        let softness = fixes.film.softness
-        let place = level + (binned ? 1 : 0)
-        g.keep = SIMD4(kept[level], place < softness.count ? softness[place] : 1, 0, 0)
+        var left = 0.0
+        for i in 0..<steps {
+            let energy = table[i * 9] * red + table[i * 9 + 1] + table[i * 9 + 2] * blue
+            let share = Double((fixes.denoise ? kept[i] : 1) * softness[i])
+            left += energy * share * share
+        }
+        g.keep = SIMD4(kept[level], softness[level], Float(left.squareRoot()), look.blend)
         return g
     }
 
@@ -294,6 +303,7 @@ final class RawProcessor {
             dispatch(encoder, halve, levels[level].width, levels[level].height)
         }
 
+        let look = fixes.film.look
         if fixes.film != .off {
             encoder.setComputePipelineState(glowSource)
             encoder.setTexture(smallest, index: 0)
@@ -301,8 +311,8 @@ final class RawProcessor {
             dispatch(encoder, glowSource, smallest.width, smallest.height)
             encoder.setComputePipelineState(glowBlur)
             for pass in 0..<2 {
-                var vertical = UInt32(pass)
-                encoder.setBytes(&vertical, length: 4, index: 1)
+                var step = SIMD2<Float>(Float(pass), look.reach)
+                encoder.setBytes(&step, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 encoder.setTexture(glow[pass], index: 0)
                 encoder.setTexture(glow[1 - pass], index: 1)
                 dispatch(encoder, glowBlur, smallest.width, smallest.height)
@@ -311,7 +321,7 @@ final class RawProcessor {
 
         // Každý snímek dostane jiný kus vzorku, jinak by zrno stálo na místě jako špína na skle.
         var film = FilmParams()
-        film.amount = SIMD4(fixes.film.grain, fixes.film.glow, fixes.film.fog, binned ? 2 : 1)
+        film.amount = SIMD4(look.grain, look.glow, look.fog, (binned ? 2 : 1) / look.size)
         // Posun jen o celé body vzorku, aby se zrno mezi snímky různě nerozmazávalo.
         let shiftX = Float(Int.random(in: 0..<1024)) / 1024, shiftY = Float(Int.random(in: 0..<1024)) / 1024
         film.place = SIMD4(shiftX, shiftY, Bool.random() ? 1 : -1, Bool.random() ? 1 : -1)

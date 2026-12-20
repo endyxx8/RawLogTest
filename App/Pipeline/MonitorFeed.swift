@@ -1,6 +1,6 @@
 import Foundation
 import Metal
-import MetalKit
+import QuartzCore
 import simd
 
 /// LUT ve formátu .cube, používá se jen pro náhled.
@@ -41,18 +41,49 @@ private struct DisplayParams {
 }
 
 /// Poslední hotový snímek a jeho vykreslení na displej.
-final class MonitorFeed: NSObject {
+/// Kreslí na vlastní frontě hned, jak snímek přijde. Obraz tak nečeká na tlačítka ani měřáky
+/// a nemíjí se s kamerou, která běží jinou rychlostí než displej.
+final class MonitorFeed {
     let device = MTLCreateSystemDefaultDevice()
 
-    // Hlavní vlákno
-    var settings = CameraSettings()
-    var loupe = false
-    var quarterTurns = 0
+    // Mění se z hlavního vlákna.
+    var settings: CameraSettings {
+        get { locked { look.settings } }
+        set { change { $0.settings = newValue } }
+    }
+    var loupe: Bool {
+        get { locked { look.loupe } }
+        set { change { $0.loupe = newValue } }
+    }
+    var quarterTurns: Int {
+        get { locked { look.quarterTurns } }
+        set { change { $0.quarterTurns = newValue } }
+    }
+    var paused: Bool {
+        get { locked { look.paused } }
+        set { change { $0.paused = newValue } }
+    }
 
-    fileprivate let lock = NSLock()
-    fileprivate var latest: MonitorFrame?
-    fileprivate lazy var commands = device?.makeCommandQueue()
-    fileprivate lazy var pipeline: MTLRenderPipelineState? = {
+    private struct Look {
+        var settings = CameraSettings()
+        var loupe = false
+        var quarterTurns = 0
+        var paused = false
+    }
+
+    private let lock = NSLock()
+    private var look = Look()
+    private var latest: MonitorFrame?
+    private var latestTime = 0.0
+    private var scheduled = false
+
+    // Jen fronta `display`
+    private let display = DispatchQueue(label: "monitor.display", qos: .userInteractive,
+                                        autoreleaseFrequency: .workItem)
+    private weak var layer: CAMetalLayer?
+    private var delay = 0.0
+    private lazy var commands = device?.makeCommandQueue()
+    private lazy var pipeline: MTLRenderPipelineState? = {
         guard let device, let library = device.makeDefaultLibrary() else { return nil }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "monitorVertex")
@@ -60,16 +91,56 @@ final class MonitorFeed: NSObject {
         d.colorAttachments[0].pixelFormat = .bgra8Unorm
         return try? device.makeRenderPipelineState(descriptor: d)
     }()
-    fileprivate lazy var lut: MTLTexture? = try? makeLUT(
+    private lazy var lut: MTLTexture? = try? makeLUT(
         CubeLUT(text: "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"))
 
-    func publish(_ frame: MonitorFrame) {
+    private func locked<T>(_ action: () -> T) -> T {
         lock.lock()
-        latest = frame
-        lock.unlock()
+        defer { lock.unlock() }
+        return action()
     }
 
-    func setLUT(_ cube: CubeLUT) throws { lut = try makeLUT(cube) }
+    private func change(_ action: (inout Look) -> Void) {
+        locked { action(&look) }
+        redraw()
+    }
+
+    /// `time` je okamžik, kdy snímek vznikl, v sekundách systémových hodin.
+    func publish(_ frame: MonitorFrame, time: Double) {
+        locked {
+            latest = frame
+            latestTime = time
+        }
+        redraw()
+    }
+
+    func setLUT(_ cube: CubeLUT) throws {
+        let texture = try makeLUT(cube)
+        display.async { self.lut = texture }
+        redraw()
+    }
+
+    func attach(_ layer: CAMetalLayer) {
+        display.async { self.layer = layer }
+    }
+
+    func resize(to size: CGSize) {
+        display.async {
+            guard let layer = self.layer, size.width >= 1, size.height >= 1, layer.drawableSize != size else { return }
+            layer.drawableSize = size
+        }
+        redraw()
+    }
+
+    /// Víc žádostí najednou se sloučí do jednoho vykreslení nejnovějšího snímku.
+    private func redraw() {
+        let first = locked { () -> Bool in
+            defer { scheduled = true }
+            return !scheduled
+        }
+        guard first else { return }
+        display.async { self.draw() }
+    }
 
     private func makeLUT(_ cube: CubeLUT) throws -> MTLTexture {
         let d = MTLTextureDescriptor()
@@ -87,19 +158,20 @@ final class MonitorFeed: NSObject {
         return texture
     }
 
-}
-
-// V rozšíření schválně: jinak by protokol celou třídu připoutal k hlavnímu vláknu.
-extension MonitorFeed: MTKViewDelegate {
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-
-    func draw(in view: MTKView) {
-        lock.lock()
-        let frame = latest
-        lock.unlock()
-        guard let frame, let pipeline, let lut, let pass = view.currentRenderPassDescriptor,
-              let buffer = commands?.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+    private func draw() {
+        let (frame, time, look) = locked { () -> (MonitorFrame?, Double, Look) in
+            scheduled = false
+            return (latest, latestTime, self.look)
+        }
+        let settings = look.settings, loupe = look.loupe, quarterTurns = look.quarterTurns
+        guard !look.paused, let frame, let pipeline, let lut, let layer, layer.drawableSize.width >= 1,
+              let drawable = layer.nextDrawable(), let buffer = commands?.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
         var p = DisplayParams()
         let rows = ColorScience.toRec709(frame.profile).transpose
@@ -117,7 +189,22 @@ extension MonitorFeed: MTKViewDelegate {
         encoder.setFragmentBytes(&p, length: MemoryLayout<DisplayParams>.stride, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
-        if let drawable = view.currentDrawable { buffer.present(drawable) }
+        present(drawable, in: buffer, time: time)
         buffer.commit()
+    }
+
+    /// RAW snímky chodí nepravidelně, i když vznikly v přesném rytmu. Rychlejší proto chvilku počkají
+    /// na pomalejší, nejvýš 40 ms, aby byl pohyb plynulý.
+    private func present(_ drawable: CAMetalDrawable, in buffer: MTLCommandBuffer, time: Double) {
+        #if targetEnvironment(simulator)
+        buffer.present(drawable)
+        #else
+        let now = CACurrentMediaTime()
+        let late = now - time
+        guard time > 0, late > 0, late < 1 else { return buffer.present(drawable) }
+        delay = max(late, delay + (late - delay) * 0.03)
+        let wait = min(delay - late, 0.04)
+        if wait > 0.004 { buffer.present(drawable, atTime: now + wait) } else { buffer.present(drawable) }
+        #endif
     }
 }

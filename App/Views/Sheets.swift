@@ -33,7 +33,7 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Picker("Textura filmu", selection: $engine.settings.film) {
+                    Picker("Film", selection: $engine.settings.film) {
                         ForEach(FilmTexture.allCases) { Text($0.rawValue).tag($0) }
                     }
                     Toggle("Jemné odšumění", isOn: $engine.settings.denoise)
@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Obraz")
                 } footer: {
-                    Text("Textura přidá zrno, změkčí kresbu, rozpije silná světla a zvedne černou. Barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde. Rohy zatím umí srovnat jen objektiv 1×.")
+                    Text("8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru a ze světla v obrazu. Profil také rozpije silná světla a zvedne černou, barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde. Rohy zatím umí srovnat jen objektiv 1×.")
                 }
                 Section("Při záznamu") {
                     Toggle("Nahrávat zvuk", isOn: $engine.settings.recordAudio)

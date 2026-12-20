@@ -630,7 +630,7 @@ final class CameraEngine: NSObject, ObservableObject {
             lines += take.notes
             lines.append(String(format: "RAW: %.1f/s", stats.uniqueFPS))
             lines += stats.lines
-            lines.append("Textura filmu: \(s.film.rawValue), odšumění: \(s.denoise ? "ano" : "ne"), "
+            lines.append("Film: \(s.film.rawValue), odšumění: \(s.denoise ? "ano" : "ne"), "
                 + "rohy: \(s.fixCorners ? "ano" : "ne")")
             lines.append(await self.probeSummary())
             let gpu = take.gpuTimes.sorted()
@@ -793,7 +793,7 @@ final class CameraEngine: NSObject, ObservableObject {
             try processor.render(raw: frame.pixels, info: info, fixes: fixes, profile: profile,
                                  frame: take?.settings.frame ?? recipe.frame, output: output,
                                  is420: take?.settings.codec.is420 ?? true) { result, milliseconds in
-                self.rendered(result, milliseconds, take: take, output: output, index: index)
+                self.rendered(result, milliseconds, take: take, output: output, index: index, time: time)
             }
             if let take {
                 take.missing += index - take.lastIndex - 1
@@ -814,10 +814,11 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func rendered(_ result: Result<MonitorFrame, Error>, _ milliseconds: Double, take: Take?,
-                          output: CVPixelBuffer?, index: Int) {
+                          output: CVPixelBuffer?, index: Int, time: Double) {
+        // Obraz jde na displej rovnou, nečeká ve frontě za zpracováním dalšího snímku.
+        if case .success(let frame) = result { monitor.publish(frame, time: time) }
         work.async {
             if case .success(let frame) = result {
-                self.monitor.publish(frame)
                 self.publishLive(frame)
             }
             if let take {
@@ -864,7 +865,7 @@ final class CameraEngine: NSObject, ObservableObject {
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
                 + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"
-                + (s.film == .off ? "" : ", textura filmu: \(s.film.rawValue.lowercased())")),
+                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
             audioSettings: take.audioSettings)
         take.recorder = recorder
         writing.async { self.audioTarget = recorder }

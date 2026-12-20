@@ -122,36 +122,46 @@ enum ClipDestination: String, CaseIterable, Identifiable, Codable {
 }
 
 /// Textura filmu zapsaná přímo do záznamu. Barvy zůstávají v logu.
+/// 8 mm, 16 mm a 35 mm vycházejí z měření skutečných skenů, 70 mm je dopočítaný z velikosti políčka.
 enum FilmTexture: String, CaseIterable, Identifiable, Codable {
-    case off = "Vypnutá"
-    case light = "Jemná"
-    case medium = "Střední"
-    case strong = "Výrazná"
+    case off = "Bez filmu"
+    case mm8 = "8mm"
+    case mm16 = "16mm"
+    case mm35 = "35mm"
+    case mm70 = "70mm"
 
     var id: String { rawValue }
 
-    private func pick(_ light: Float, _ medium: Float, _ strong: Float) -> Float {
-        switch self {
-        case .off: return 0
-        case .light: return light
-        case .medium: return medium
-        case .strong: return strong
-        }
+    /// Další profil v řadě, po posledním zase první.
+    var next: FilmTexture {
+        let all = Self.allCases
+        return all[((all.firstIndex(of: self) ?? 0) + 1) % all.count]
     }
 
-    /// Síla zrna v hodnotách logu.
-    var grain: Float { pick(0.006, 0.011, 0.016) }
-    /// Kolik silného světla se rozpije do okolí.
-    var glow: Float { pick(0.035, 0.06, 0.1) }
-    /// O kolik se lineárně zvedne černá.
-    var fog: Float { pick(0.003, 0.007, 0.012) }
-    /// Kolik zbude z kresby, od nejjemnější po nejhrubší.
-    var softness: [Float] {
+    struct Look {
+        /// Síla zrna v hodnotách logu a jeho velikost proti základnímu vzorku.
+        var grain: Float = 0, size: Float = 1
+        /// Kolik silného světla se rozpije do okolí a jak daleko.
+        var glow: Float = 0, reach: Float = 1
+        /// O kolik se lineárně zvedne černá.
+        var fog: Float = 0
+        /// Kolik zbude z kresby, od nejjemnější po nejhrubší.
+        var detail: [Float] = [1, 1, 1, 1]
+        /// Vyhlazení při skládání velikostí, aby v měkkém obrazu nebyly vidět čtverečky.
+        var blend: Float = 0
+    }
+
+    var look: Look {
         switch self {
-        case .off: return [1, 1, 1, 1]
-        case .light: return [0.55, 0.85, 1, 1]
-        case .medium: return [0.25, 0.6, 0.92, 1]
-        case .strong: return [0.1, 0.35, 0.75, 0.96]
+        case .off: return Look()
+        case .mm8: return Look(grain: 0.0100, size: 1.60, glow: 0.060, reach: 2.2, fog: 0.009,
+                               detail: [0.10, 0.28, 0.62, 0.90], blend: 0.40)
+        case .mm16: return Look(grain: 0.0088, size: 0.95, glow: 0.055, reach: 1.5, fog: 0.007,
+                                detail: [0.22, 0.55, 0.88, 1], blend: 0.25)
+        case .mm35: return Look(grain: 0.0068, size: 0.72, glow: 0.045, reach: 1.0, fog: 0.005,
+                                detail: [0.48, 0.88, 1, 1])
+        case .mm70: return Look(grain: 0.0040, size: 0.55, glow: 0.030, reach: 0.6, fog: 0.003,
+                                detail: [0.75, 1, 1, 1])
         }
     }
 }
@@ -189,7 +199,7 @@ struct CameraSettings: Codable, Equatable {
     private var denoiseChoice: Bool?
     private var cornersChoice: Bool?
     var film: FilmTexture {
-        get { filmChoice ?? .medium }
+        get { filmChoice ?? .mm35 }
         set { filmChoice = newValue }
     }
     var denoise: Bool {

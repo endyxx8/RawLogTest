@@ -56,9 +56,11 @@ Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštěn
 
 **Exportovat video** vyrobí hotové video pro sdílení: vybereš vzhled, výřez (2.39:1, 16:9, 9:16 a další), jeho polohu a rozlišení. Aplikaci při exportu nech otevřenou. Export ulož do Fotek nebo sdílej, po zavření se z aplikace smaže. Původní klip zůstane.
 
-## Textura filmu
+## Film
 
-V Nastavení > Obraz vybereš sílu: Vypnutá, Jemná, Střední nebo Výrazná. Textura přidá zrno, změkčí kresbu, rozpije silná světla do okolí a zvedne černou. Barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde, pro úplně čistý log ji vypni.
+Tlačítko vlevo dole v obrazu přepíná Bez filmu, 8mm, 16mm, 35mm a 70mm. 8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru, v každé barevné vrstvě se řídí jejím světlem a doplní se jen to, co do vzhledu filmu chybí. Profil také rozpije silná světla a zvedne černou.
+
+Barvy zůstanou v logu. Profil se zapisuje přímo do záznamu a zpátky odstranit nejde, pro úplně čistý log vyber Bez filmu. Formát najdeš i v Nastavení > Obraz.
 
 Na stejném místě je jemné odšumění a vyrovnání tmavých rohů (zatím jen pro objektiv 1×).
 

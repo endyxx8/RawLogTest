@@ -135,8 +135,8 @@ enum DemoScript {
         s.guide = true
         s.film = .off // barvy se porovnávají se známou scénou
         switch name {
-        case "record-film", "film":
-            s.film = .medium
+        case "record-film", "film", "film8":
+            s.film = name == "film8" ? .mm8 : .mm35
             s.guide = false
             s.grid = false
         case "tools":

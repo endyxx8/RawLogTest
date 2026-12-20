@@ -126,12 +126,14 @@ kernel void developRaw(texture2d<uint, access::read> raw [[texture(0)]],
 // Musí odpovídat struktuře GrainParams v RawProcessor.swift.
 struct GrainParams {
     float4 threshold; // x jas, y a z barva: energie, kterou má v této velikosti čistý šum
-    float4 keep;      // x = podíl jasového šumu, který zůstane; y = ostrost kresby této velikosti
+    float4 keep;      // x = podíl jasového šumu, který zůstane; y = ostrost kresby této velikosti;
+                      // z = kolik skutečného šumu zbude v hotovém obrazu (1 = šum jednoho bodu);
+                      // w = vyhlazení při skládání velikostí
 };
 
 // Musí odpovídat struktuře FilmParams v RawProcessor.swift.
 struct FilmParams {
-    float4 amount;  // x = zrno, y = záře kolem světel, z = zvednutí černé, w = bodů senzoru na pixel
+    float4 amount;  // x = zrno, y = záře kolem světel, z = zvednutí černé, w = krok ve vzorku zrna na pixel
     float4 place;   // posun a převrácení vzorku zrna, v každém snímku jiné
 };
 
@@ -177,6 +179,14 @@ static inline float3 coarser(texture2d<float> image, float2 at) {
     return image.sample(smooth, (at + 0.5f) * 0.5f / size).xyz;
 }
 
+// Totéž pro vyčištěný obraz. Měkčím profilům se přechody ještě vyhladí.
+static inline float3 coarserSmooth(texture2d<float> image, float2 at, float spread) {
+    if (spread <= 0.0f) { return coarser(image, at); }
+    float r = spread * 2.0f;
+    return 0.25f * (coarser(image, at + float2(-r, -r)) + coarser(image, at + float2(r, -r))
+                    + coarser(image, at + float2(-r, r)) + coarser(image, at + float2(r, r)));
+}
+
 static inline float3 withoutNoise(texture2d<float> fine, texture2d<float> coarse, texture2d<float> clean,
                                   constant GrainParams &g, uint2 gid) {
     int2 last = int2(int(fine.get_width()) - 1, int(fine.get_height()) - 1);
@@ -192,7 +202,7 @@ static inline float3 withoutNoise(texture2d<float> fine, texture2d<float> coarse
     energy /= 6.0f;
     float3 gain = clamp((energy - g.threshold.xyz) / (energy + 1e-6f), 0.0f, 1.0f);
     gain.x = max(gain.x, g.keep.x);
-    return coarser(clean, float2(gid)) + detail * gain * g.keep.y;
+    return coarserSmooth(clean, float2(gid), g.keep.w) + detail * gain * g.keep.y;
 }
 
 kernel void cleanLevel(texture2d<float> fine [[texture(0)]],
@@ -218,24 +228,26 @@ kernel void glowSource(texture2d<float, access::read> in [[texture(0)]],
 }
 
 // Úzké a široké rozostření naráz, nejdřív vodorovně, pak svisle. Druhý krok obojí smíchá.
+// `pass`: x = 1 pro svislý krok, y = dosah záře. Na menším políčku sahá přes větší kus obrazu.
 kernel void glowBlur(texture2d<float, access::read> in [[texture(0)]],
                      texture2d<float, access::write> out [[texture(1)]],
-                     constant uint &vertical [[buffer(1)]],
+                     constant float2 &pass [[buffer(1)]],
                      uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    float scale = float(max(in.get_width(), in.get_height())) / 252.0f;
+    float scale = float(max(in.get_width(), in.get_height())) / 252.0f * pass.y;
+    bool vertical = pass.x > 0.5f;
     float2 sigma = max(float2(1.6f, 5.0f) * scale, 0.4f);
     int reach = int(ceil(sigma.y * 3.0f));
     int2 last = int2(int(in.get_width()) - 1, int(in.get_height()) - 1);
     float2 sum = float2(0.0f), weight = float2(0.0f);
     for (int i = -reach; i <= reach; i++) {
-        int2 q = clamp(int2(gid) + (vertical == 1 ? int2(0, i) : int2(i, 0)), int2(0), last);
+        int2 q = clamp(int2(gid) + (vertical ? int2(0, i) : int2(i, 0)), int2(0), last);
         float2 w = exp(-0.5f * float(i * i) / (sigma * sigma));
         sum += w * in.read(uint2(q)).xy;
         weight += w;
     }
     float2 result = sum / weight;
-    if (vertical == 1) { result.x = result.x * 0.6f + result.y * 0.4f; }
+    if (vertical) { result.x = result.x * 0.6f + result.y * 0.4f; }
     out.write(float4(result, 0.0f, 1.0f), gid);
 }
 
@@ -272,7 +284,7 @@ kernel void makeGrain(texture2d<float, access::write> out [[texture(0)]],
         }
     }
     float4 mixed = 0.65f * small / sqrt(smallPower) + 0.76f * large / sqrt(largePower);
-    out.write(float4(0.867f * mixed.w + 0.498f * mixed.xyz, 1.0f), gid);
+    out.write(float4(0.95f * mixed.w + 0.312f * mixed.xyz, 1.0f), gid);
 }
 
 kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
@@ -300,10 +312,18 @@ kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
     if (film.amount.x > 0.0f) {
         constexpr sampler tiled(filter::linear, address::repeat);
         float2 at = (float2(gid) + 0.5f) * film.amount.w * film.place.zw / float(grain.get_width()) + film.place.xy;
-        float tone = (encoded.x + encoded.y + encoded.z) / 3.0f;
-        // V hlubokých stínech a ve světlech je zrno slabší.
-        float strength = (0.6f + 0.4f * smoothstep(0.15f, 0.4f, tone)) * (1.0f - 0.35f * smoothstep(0.6f, 0.95f, tone));
-        encoded = clamp(encoded + grain.sample(tiled, at).xyz * strength * film.amount.x, 0.0f, 1.0f);
+        // Každá barevná vrstva má vlastní zrno a řídí se světlem, které dopadlo právě na ni:
+        // nejvíc ho je ve středních tónech, méně v hlubokých stínech a ve světlech.
+        float3 strength = (0.6f + 0.4f * smoothstep(0.15f, 0.4f, encoded))
+                        * (1.0f - 0.35f * smoothstep(0.6f, 0.95f, encoded));
+        // Základ zrna je skutečný šum senzoru. Dopočítá se jen to, co do filmového zrna chybí,
+        // takže ve tmě, kde senzor zrní sám, se skoro nic nepřidá.
+        float3 light = max(linear, 0.0f);
+        float3 wave = g.keep.z * sqrt(p.noise.x * max(camera, 0.0f) + p.noise.y) * (p.row0.w * corner);
+        float3 own = 0.5f * (encodeLog(light + wave) - encodeLog(light - wave));
+        float3 wanted = strength * film.amount.x;
+        float3 missing = sqrt(max(wanted * wanted - own * own, 0.0f));
+        encoded = clamp(encoded + grain.sample(tiled, at).xyz * missing, 0.0f, 1.0f);
     }
     out.write(float4(encoded, min(1.0f / corner, 1.0f)), gid);
 }
