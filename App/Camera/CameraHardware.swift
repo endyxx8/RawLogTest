@@ -123,6 +123,12 @@ final class CameraHardware {
         return true
     }
 
+    /// true = vstup zvuku vybírá iOS, false = aplikace podle nastavení.
+    func setAutomaticAudio(_ on: Bool) throws {
+        guard session.automaticallyConfiguresApplicationAudioSession != on else { return }
+        try changeSession { self.session.automaticallyConfiguresApplicationAudioSession = on }
+    }
+
     // MARK: Expozice
 
     /// Plně automatická expozice s korekcí.

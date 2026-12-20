@@ -41,6 +41,7 @@ struct Preset: Identifiable, Equatable {
     var peaking: Bool?
     var falseColor: Bool?
     var histogram: Bool?
+    var scope: ScopeKind?
 
     init(name: String) { self.name = name }
 }
@@ -122,6 +123,7 @@ extension Preset {
         peaking = s.peaking
         falseColor = s.falseColor
         histogram = s.histogram
+        scope = s.scope
     }
 
     /// Nastavení po použití předvolby. Co telefon neumí, nahradí nejbližší možností.
@@ -156,7 +158,8 @@ extension Preset {
         if let zebraLevel { s.zebraLevel = zebraLevel }
         if let peaking { s.peaking = peaking }
         if let falseColor { s.falseColor = falseColor }
-        if let histogram { s.histogram = histogram }
+        // Starší předvolby znají jen histogram.
+        if let histogram { s.scope = histogram ? (scope ?? ScopeKind.histogram) : nil }
     }
 
     var shutterValue: Shutter? {
@@ -196,7 +199,7 @@ extension Preset: Codable {
         case id, name, frame, rate, codec, megabits, profile
         case shutter, iso, white, kelvin, tint
         case monitor, grid, gridStyle, centerCross, guide, guideAspect, guideDim, guideLine
-        case level, zebra, zebraLevel, peaking, falseColor, histogram
+        case level, zebra, zebraLevel, peaking, falseColor, histogram, scope
     }
 
     /// Chybějící nebo neznámý údaj předvolbu nezahodí, jen se při použití přeskočí.
@@ -231,6 +234,7 @@ extension Preset: Codable {
         peaking = read(Bool.self, .peaking)
         falseColor = read(Bool.self, .falseColor)
         histogram = read(Bool.self, .histogram)
+        scope = read(ScopeKind.self, .scope)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -261,6 +265,7 @@ extension Preset: Codable {
         try values.encodeIfPresent(peaking, forKey: .peaking)
         try values.encodeIfPresent(falseColor, forKey: .falseColor)
         try values.encodeIfPresent(histogram, forKey: .histogram)
+        try values.encodeIfPresent(scope, forKey: .scope)
     }
 }
 

@@ -45,6 +45,9 @@ struct SettingsView: View {
                 }
                 Section("Při záznamu") {
                     Toggle("Nahrávat zvuk", isOn: $engine.settings.recordAudio)
+                    NavigationLink { MicrophoneView(engine: engine, microphone: engine.microphone) } label: {
+                        LabeledContent("Mikrofon", value: engine.settings.mic?.name ?? "Automaticky")
+                    }
                     Toggle("Zamknout expozici", isOn: $engine.settings.lockExposureOnRecord)
                     Toggle("Zamknout bílou", isOn: $engine.settings.lockWhiteOnRecord)
                     Picker("Ukládat do", selection: $engine.settings.destination) {

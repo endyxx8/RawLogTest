@@ -112,17 +112,26 @@ struct RoundButton: View {
 
 struct AudioMeter: View {
     let level: Float // dBFS
+    /// Zvuk před chvilkou narazil na strop. Zčervená celý ukazatel, jedna špička by se přehlédla.
+    var clipped = false
 
     var body: some View {
         let filled = Int(((level + 60) / 60 * 12).rounded())
         HStack(spacing: 1.5) {
             ForEach(0..<12, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 0.5)
-                    .fill(i < filled ? (i > 10 ? Color.red : i > 8 ? Color.yellow : Color.green) : Color(white: 0.25))
+                    .fill(color(i, filled: filled))
                     .frame(width: 3, height: 10)
             }
         }
-        .accessibilityLabel("Hlasitost mikrofonu")
+        .accessibilityElement()
+        .accessibilityLabel(clipped ? "Hlasitost mikrofonu, přebuzeno" : "Hlasitost mikrofonu")
+    }
+
+    private func color(_ i: Int, filled: Int) -> Color {
+        if clipped { return .red }
+        guard i < filled else { return Color(white: 0.25) }
+        return i > 10 ? .red : i > 8 ? .yellow : .green
     }
 }
 
@@ -259,6 +268,13 @@ struct WhitePanel: View {
             LabeledSlider(title: "Odstín", text: String(format: "%+.0f", tint),
                           value: Binding(get: { tint }, set: { engine.setWhite(.manual(kelvin: kelvin, tint: $0)) }),
                           range: -50...50, step: 1)
+            HStack(spacing: 10) {
+                GreyCardButton(busy: engine.measuringGrey) { engine.useGreyCard() }
+                    .disabled(engine.isRecording || engine.isSaving || engine.measuringGrey)
+                Text("Rámeček uprostřed vyplň šedou kartou. Nastaví se bílá i ISO.")
+                    .font(.system(size: 11)).foregroundStyle(Color(white: 0.65))
+                Spacer(minLength: 0)
+            }
         }
     }
 }
@@ -447,11 +463,16 @@ struct ViewPanel: View {
                     engine.settings.falseColor = $0
                     if $0 { engine.needsRawMonitor() }
                 }))
-                Toggle("Histogram", isOn: $engine.settings.histogram)
                 Toggle("Střed", isOn: $engine.settings.centerCross)
             }
             .toggleStyle(.button)
             .font(.system(size: 13))
+            Chips(values: ["Bez grafu"] + ScopeKind.allCases.map { $0.rawValue },
+                  selected: engine.settings.scope?.rawValue ?? "Bez grafu", label: { $0 },
+                  action: {
+                      engine.settings.scope = ScopeKind(rawValue: $0)
+                      if engine.settings.scope != nil { engine.needsRawMonitor() }
+                  })
             Chips(values: GridStyle.allCases, selected: engine.settings.grid ? engine.settings.gridStyle : nil,
                   label: { $0.rawValue },
                   action: {

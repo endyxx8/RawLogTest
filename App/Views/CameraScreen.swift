@@ -78,6 +78,7 @@ struct CameraScreen: View {
             if name.hasSuffix("iso") { panel = .iso }
             if name.hasSuffix("presets") { panel = .presets }
             if name.hasSuffix("clean") { clean = true }
+            if name.hasSuffix("greycard") { panel = .white }
             if name.hasSuffix("focus") {
                 engine.setFocus(.manual(0.2))
                 engine.saveFocus(.a)
@@ -138,6 +139,10 @@ struct CameraScreen: View {
                             .frame(width: cut.0, height: cut.1)
                     }
                     if engine.settings.level && !clean { LevelOverlay() }
+                    if panel == .white && !engine.loupe && !showsCamera {
+                        GreyCardFrame(raw: engine.rawSize, shown: size, scale: engine.settings.frame.scale,
+                                      width: width, upright: upright)
+                    }
                     if let focusPoint {
                         RoundedRectangle(cornerRadius: 4)
                             .stroke(Color.accent, lineWidth: 1.5)
@@ -153,11 +158,10 @@ struct CameraScreen: View {
             .frame(width: width, height: height)
             .overlay(alignment: .topLeading) { badges.padding(8) }
             .overlay(alignment: .topTrailing) {
-                if engine.settings.histogram && !showsCamera && !clean {
-                    HistogramView(bins: engine.histogram, clipCode: engine.clipCode)
-                        .frame(width: 112, height: 52)
+                if let scope = engine.settings.scope, !showsCamera && !clean {
+                    ScopeView(kind: scope, histogram: engine.histogram, clipCode: engine.clipCode,
+                              scopes: engine.scopes) { engine.settings.scope = scope.next }
                         .padding(8)
-                        .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .bottomLeading) { if !clean && panel == nil { filmButton.padding(8) } }
@@ -177,6 +181,7 @@ struct CameraScreen: View {
             if engine.thermal == .serious || engine.thermal == .critical {
                 Badge("Telefon se přehřívá", color: .red)
             }
+            if engine.audioClipped, engine.settings.recordAudio { Badge("Zvuk je přebuzený", color: .red) }
             if let message = engine.message { Badge(message) }
         }
         .allowsHitTesting(false)
@@ -334,7 +339,7 @@ struct CameraScreen: View {
 
     private var meters: some View {
         Group {
-            if engine.settings.recordAudio { AudioMeter(level: engine.audioLevel) }
+            if engine.settings.recordAudio { AudioMeter(level: engine.audioLevel, clipped: engine.audioClipped) }
             if let minutes = engine.freeMinutes {
                 Label(minutes >= 600 ? "\(minutes / 60) h" : "\(minutes) min", systemImage: "internaldrive")
                     .font(.system(size: 12).monospacedDigit())
