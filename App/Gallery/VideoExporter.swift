@@ -119,7 +119,7 @@ enum VideoExporter {
         var name = url.deletingPathExtension().lastPathComponent
         if options.look != .log {
             for tag in ["_AppleLog2", "_AppleLog"] where name.hasSuffix(tag) { name.removeLast(tag.count) }
-            name += options.look == .lut ? "_LUT" : "_Rec709"
+            name += "_" + (options.look.filmLook?.fileTag ?? (options.look == .lut ? "LUT" : "Rec709"))
         }
         if let aspect = options.aspect {
             // Název logu musí zůstat na konci, podle něj se pozná klip bez značky.

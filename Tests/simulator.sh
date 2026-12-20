@@ -84,6 +84,14 @@ for name in landscape-player portrait-player landscape-exportsheet portrait-expo
   sleep 3
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
+# Filmové vzhledy v galerii, argument nahrazuje naposledy vybraný vzhled.
+for shot in "landscape-player:Matrix" "portrait-player:Kmotr" "landscape-player:Blade Runner 2049 Vegas" "portrait-exportsheet:Vlog"; do
+  rm -f "$DATA/Documents/RawLog-diagnostika.txt"
+  xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "${shot%%:*}" -galleryLook "${shot#*:}" > /dev/null
+  wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
+  sleep 4
+  xcrun simctl io "$DEVICE" screenshot "shots/vzhled-${shot#*:}.png"
+done
 xcrun simctl spawn "$DEVICE" log show --last 3m --style compact \
   --predicate 'eventMessage CONTAINS "RawLog prehravac"' | tee shots/player.txt || true
 find ~/Library/Logs/DiagnosticReports -name "RawLog*" -exec cp {} shots/ \; 2>/dev/null || true

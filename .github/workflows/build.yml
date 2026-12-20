@@ -19,7 +19,8 @@ jobs:
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Test barevných výpočtů
         run: |
-          swiftc App/Pipeline/ColorScience.swift Tests/main.swift -o /tmp/colortest
+          swiftc -O App/Pipeline/ColorScience.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
+            Tests/FilmLookReference.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
       - name: Sestavení
         run: |

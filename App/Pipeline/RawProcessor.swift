@@ -1,4 +1,5 @@
 import CoreVideo
+import Foundation
 import Metal
 import simd
 
@@ -21,12 +22,17 @@ struct DevelopParams {
 struct GrainParams {
     var threshold = SIMD4<Float>()
     var keep = SIMD4<Float>()
+    var color = SIMD4<Float>(1, 1, 0, 0)
 }
 
 /// Musí odpovídat struktuře v Shaders.metal.
 struct FilmParams {
     var amount = SIMD4<Float>()
+    var steps = SIMD4<Float>()
+    var layers = SIMD4<Float>()
+    var curve = SIMD4<Float>()
     var place = SIMD4<Float>()
+    var flips = SIMD4<Float>()
 }
 
 /// Co se má s obrazem udělat navíc k převodu barev.
@@ -50,6 +56,28 @@ struct MonitorFrame {
     let clip: Double
     /// 4 x 128 hodnot: R, G, B, jas.
     let histogram: [UInt32]
+}
+
+/// Průměrné světlo v záběru z posledních snímků. Podle něj se na filmu rozptylem zvedá černá.
+private final class SceneLight: @unchecked Sendable {
+    /// Lineární jas uprostřed každého sloupce histogramu. Přepaly se započítají nejvýš čtyřnásobkem bílé.
+    private static let light = (0..<128).map { Float(min(ColorScience.decodeAppleLog((Double($0) + 0.5) / 128), 4)) }
+    private let lock = NSLock()
+    private var average: Float?
+
+    var value: Float { lock.withLock { average ?? 0.2 } }
+
+    /// `histogram` má jako poslední čtvrtinu jas. Mění se pozvolna, aby černá mezi snímky neposkočila.
+    func add(_ histogram: [UInt32]) {
+        var sum: Float = 0, count: Float = 0
+        for i in 0..<128 {
+            let n = Float(histogram[384 + i])
+            sum += n * max(Self.light[i], 0)
+            count += n
+        }
+        guard count > 0 else { return }
+        lock.withLock { average = average.map { $0 * 0.9 + 0.1 * sum / count } ?? sum / count }
+    }
 }
 
 /// Vyvolá RAW snímek na GPU: zmenšeninu pro displej a při záznamu i 10bit buffer pro enkodér.
@@ -78,6 +106,7 @@ final class RawProcessor {
     private var cleaned: [MTLTexture] = []
     private var glow: [MTLTexture] = []
     private var grainTile: MTLTexture?
+    private let sceneLight = SceneLight()
     private var slots: [(texture: MTLTexture, histogram: MTLBuffer)] = []
     private var slotIndex = 0
     private var copies: [MTLTexture] = []
@@ -191,6 +220,7 @@ final class RawProcessor {
         encoder.endEncoding()
 
         let clip = exp2(info.baselineExposure) * fixes.saturation
+        let sceneLight = self.sceneLight
         buffer.addCompletedHandler { done in
             withExtendedLifetime((keep, raw, output)) {
                 let time = (done.gpuEndTime - done.gpuStartTime) * 1000
@@ -200,6 +230,7 @@ final class RawProcessor {
                 }
                 let bins = slot.histogram.contents().bindMemory(to: UInt32.self, capacity: 512)
                 let histogram = Array(UnsafeBufferPointer(start: bins, count: 512))
+                sceneLight.add(histogram)
                 completion(.success(MonitorFrame(texture: slot.texture, profile: profile, clip: clip,
                                                  histogram: histogram)), time)
             }
@@ -225,6 +256,8 @@ final class RawProcessor {
         0.00080, 0.00155, 0.00080, 0.01280, 0.00619, 0.00000, 0.00000, 0.00619, 0.01276,
     ]
     private static let steps = 4
+    /// Ze které velikosti se počítá záře (3 = osmina).
+    private static let glowLevel = 3
     /// Kolik jasového šumu zůstane, od nejjemnějšího po nejhrubší. S texturou filmu je ho méně
     /// v nejjemnější velikosti, kde vypadá digitálně, a víc v hrubších, kde připomíná zrno.
     private static let keptGrain: [Float] = [0.6, 0.45, 0.3, 0.2]
@@ -238,8 +271,9 @@ final class RawProcessor {
         let kept = fixes.film != .off ? keptUnderFilm : keptGrain
         // Polovičnímu obrazu odpovídá měkkost o jednu velikost hrubší.
         let look = fixes.film.look
+        let first = binned ? 1 : 0
         let softness = (0..<steps).map { i -> Float in
-            let place = i + (binned ? 1 : 0)
+            let place = i + first
             return place < look.detail.count ? look.detail[place] : 1
         }
         if fixes.denoise {
@@ -257,6 +291,10 @@ final class RawProcessor {
             left += energy * share * share
         }
         g.keep = SIMD4(kept[level], softness[level], Float(left.squareRoot()), look.blend)
+        // Barevná kresba je na filmu měkčí než jas, ale jen v jemných velikostech.
+        let finer = Float(max(2 - level - first, 0)), limit = min(softness[level], 1)
+        g.color = SIMD4(limit * pow(look.color.x, finer), limit * pow(look.color.y, finer),
+                        look.breakup * (binned ? 0.5 : 1), 0)
         return g
     }
 
@@ -271,8 +309,8 @@ final class RawProcessor {
             made.append(try makeTexture(w, h, .rgba16Float))
             if level > 0, level < Self.steps { madeClean.append(try makeTexture(w, h, .rgba16Float)) }
         }
-        let last = made[Self.steps]
-        glow = try (0..<2).map { _ in try makeTexture(last.width, last.height, .rgba16Float) }
+        let small = made[Self.glowLevel]
+        glow = try (0..<2).map { _ in try makeTexture(small.width, small.height, .rgba16Float) }
         cleaned = madeClean
         levels = made
     }
@@ -306,25 +344,33 @@ final class RawProcessor {
         let look = fixes.film.look
         if fixes.film != .off {
             encoder.setComputePipelineState(glowSource)
-            encoder.setTexture(smallest, index: 0)
+            let source = levels[Self.glowLevel]
+            encoder.setTexture(source, index: 0)
             encoder.setTexture(glow[0], index: 1)
-            dispatch(encoder, glowSource, smallest.width, smallest.height)
+            dispatch(encoder, glowSource, source.width, source.height)
             encoder.setComputePipelineState(glowBlur)
             for pass in 0..<2 {
                 var step = SIMD2<Float>(Float(pass), look.reach)
                 encoder.setBytes(&step, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 encoder.setTexture(glow[pass], index: 0)
                 encoder.setTexture(glow[1 - pass], index: 1)
-                dispatch(encoder, glowBlur, smallest.width, smallest.height)
+                dispatch(encoder, glowBlur, source.width, source.height)
             }
         }
 
         // Každý snímek dostane jiný kus vzorku, jinak by zrno stálo na místě jako špína na skle.
         var film = FilmParams()
-        film.amount = SIMD4(look.grain, look.glow, look.fog, (binned ? 2 : 1) / look.size)
+        let fog = look.fog + look.flare * sceneLight.value
+        film.amount = SIMD4(look.grain, look.halation, look.spill, fog)
+        let pixel: Float = (binned ? 2 : 1) * 1.3 / 1024 // zrno ve vzorku má poloměr 1,3 bodu
+        film.steps = SIMD4(pixel / look.fine, pixel / look.coarse, (1 - look.share).squareRoot(), look.share.squareRoot())
+        film.layers = SIMD4(look.layers, 0.10)
+        film.curve = SIMD4(look.shadows, look.lights, look.fade.x, look.fade.y)
         // Posun jen o celé body vzorku, aby se zrno mezi snímky různě nerozmazávalo.
-        let shiftX = Float(Int.random(in: 0..<1024)) / 1024, shiftY = Float(Int.random(in: 0..<1024)) / 1024
-        film.place = SIMD4(shiftX, shiftY, Bool.random() ? 1 : -1, Bool.random() ? 1 : -1)
+        func shift() -> Float { Float(Int.random(in: 0..<1024)) / 1024 }
+        func flip() -> Float { Bool.random() ? 1 : -1 }
+        film.place = SIMD4(shift(), shift(), shift(), shift())
+        film.flips = SIMD4(flip(), flip(), flip(), flip())
         encoder.setBytes(&film, length: MemoryLayout<FilmParams>.stride, index: 2)
         encoder.setTexture(glow[0], index: 4)
         encoder.setTexture(tile, index: 5)

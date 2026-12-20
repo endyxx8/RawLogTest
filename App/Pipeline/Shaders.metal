@@ -129,12 +129,17 @@ struct GrainParams {
     float4 keep;      // x = podíl jasového šumu, který zůstane; y = ostrost kresby této velikosti;
                       // z = kolik skutečného šumu zbude v hotovém obrazu (1 = šum jednoho bodu);
                       // w = vyhlazení při skládání velikostí
+    float4 color;     // x, y = kresba barev R-G a B-G; z = rozrušení nejjemnější kresby zrnem
 };
 
 // Musí odpovídat struktuře FilmParams v RawProcessor.swift.
 struct FilmParams {
-    float4 amount;  // x = zrno, y = záře kolem světel, z = zvednutí černé, w = krok ve vzorku zrna na pixel
-    float4 place;   // posun a převrácení vzorku zrna, v každém snímku jiné
+    float4 amount;  // x = zrno, y = záře kolem světel, z = široké rozlití světla, w = zvednutí černé
+    float4 steps;   // x, y = krok ve vzorku na pixel pro jemné a hrubé zrno; z, w = jejich podíly
+    float4 layers;  // síla zrna v červené, zelené a modré vrstvě; w = shlukování
+    float4 curve;   // x = víc zrna ve stínech, y = méně ve světlech, z, w = odkud kam ubývá
+    float4 place;   // posun vzorku pro jemné a hrubé zrno, v každém snímku jiný
+    float4 flips;   // převrácení vzorku, stejné pořadí
 };
 
 static inline float3 evenNoise(float3 x, constant DevelopParams &p) {
@@ -188,7 +193,7 @@ static inline float3 coarserSmooth(texture2d<float> image, float2 at, float spre
 }
 
 static inline float3 withoutNoise(texture2d<float> fine, texture2d<float> coarse, texture2d<float> clean,
-                                  constant GrainParams &g, uint2 gid) {
+                                  constant GrainParams &g, uint2 gid, float breakup) {
     int2 last = int2(int(fine.get_width()) - 1, int(fine.get_height()) - 1);
     int2 at = int2(gid);
     float3 detail = fine.read(gid).xyz - coarser(coarse, float2(gid));
@@ -202,7 +207,7 @@ static inline float3 withoutNoise(texture2d<float> fine, texture2d<float> coarse
     energy /= 6.0f;
     float3 gain = clamp((energy - g.threshold.xyz) / (energy + 1e-6f), 0.0f, 1.0f);
     gain.x = max(gain.x, g.keep.x);
-    return coarserSmooth(clean, float2(gid), g.keep.w) + detail * gain * g.keep.y;
+    return coarserSmooth(clean, float2(gid), g.keep.w) + detail * gain * float3(g.keep.y, g.color.xy) * breakup;
 }
 
 kernel void cleanLevel(texture2d<float> fine [[texture(0)]],
@@ -212,32 +217,33 @@ kernel void cleanLevel(texture2d<float> fine [[texture(0)]],
                        constant GrainParams &g [[buffer(1)]],
                        uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    out.write(float4(withoutNoise(fine, coarse, clean, g, gid), 1.0f), gid);
+    out.write(float4(withoutNoise(fine, coarse, clean, g, gid, 1.0f), 1.0f), gid);
 }
 
-// Silná světla v malém obrazu (šestnáctina), z nich vznikne záře.
+// Silná světla v malém obrazu (osmina), z nich vznikne záře.
 kernel void glowSource(texture2d<float, access::read> in [[texture(0)]],
                        texture2d<float, access::write> out [[texture(1)]],
                        constant DevelopParams &p [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
     float3 camera = evenNoiseInverse(joinColor(in.read(gid).xyz), p);
-    float3 light = toTarget(camera, p, cornerGain(p, gid, float(p.layout.z) * 16.0f));
+    float3 light = toTarget(camera, p, cornerGain(p, gid, float(p.layout.z) * 8.0f));
     float over = clamp(max(light.x, max(light.y, light.z)) - 0.9f, 0.0f, 6.0f);
+    over *= 1.0f + 0.25f * over; // nejsilnější světla prosvítí film nejvíc
     out.write(float4(over, over, 0.0f, 1.0f), gid);
 }
 
-// Úzké a široké rozostření naráz, nejdřív vodorovně, pak svisle. Druhý krok obojí smíchá.
+// Úzké (x) a široké (y) rozostření naráz, nejdřív vodorovně, pak svisle.
 // `pass`: x = 1 pro svislý krok, y = dosah záře. Na menším políčku sahá přes větší kus obrazu.
 kernel void glowBlur(texture2d<float, access::read> in [[texture(0)]],
                      texture2d<float, access::write> out [[texture(1)]],
                      constant float2 &pass [[buffer(1)]],
                      uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    float scale = float(max(in.get_width(), in.get_height())) / 252.0f * pass.y;
+    float scale = float(max(in.get_width(), in.get_height())) / 504.0f;
     bool vertical = pass.x > 0.5f;
-    float2 sigma = max(float2(1.6f, 5.0f) * scale, 0.4f);
-    int reach = int(ceil(sigma.y * 3.0f));
+    float2 sigma = max(float2(pass.y, 14.0f) * scale, 0.3f);
+    int reach = int(ceil(sigma.y * 2.5f));
     int2 last = int2(int(in.get_width()) - 1, int(in.get_height()) - 1);
     float2 sum = float2(0.0f), weight = float2(0.0f);
     for (int i = -reach; i <= reach; i++) {
@@ -246,9 +252,7 @@ kernel void glowBlur(texture2d<float, access::read> in [[texture(0)]],
         sum += w * in.read(uint2(q)).xy;
         weight += w;
     }
-    float2 result = sum / weight;
-    if (vertical) { result.x = result.x * 0.6f + result.y * 0.4f; }
-    out.write(float4(result, 0.0f, 1.0f), gid);
+    out.write(float4(sum / weight, 0.0f, 1.0f), gid);
 }
 
 static inline uint scramble(uint v) {
@@ -264,27 +268,37 @@ static inline float4 randomFour(uint2 at, uint layer) {
     return (float4(bits) / 65535.0f - 0.5f) * 3.4641f; // rozptyl 1
 }
 
-// Vzorek filmového zrna, spočítá se jednou. Na krajích navazuje sám na sebe.
-// Zrno má dvě velikosti a tři barevné vrstvy, které jsou si z větší části podobné.
+// Vzorek zrna, spočítá se jednou. Na krajích navazuje sám na sebe. Čtyři nezávislé kanály:
+// x = zrno společné všem vrstvám, y = shlukování a rozrušení kresby, z a w = odchylky barevných vrstev.
 kernel void makeGrain(texture2d<float, access::write> out [[texture(0)]],
                       uint2 gid [[thread_position_in_grid]]) {
     uint size = out.get_width();
     if (gid.x >= size || gid.y >= out.get_height()) { return; }
-    float4 small = float4(0.0f), large = float4(0.0f);
-    float smallPower = 0.0f, largePower = 0.0f;
-    for (int y = -7; y <= 7; y++) {
-        for (int x = -7; x <= 7; x++) {
+    float4 sum = float4(0.0f);
+    float power = 0.0f;
+    for (int y = -6; y <= 6; y++) {
+        for (int x = -6; x <= 6; x++) {
             uint2 q = uint2(int2(gid) + int2(x, y) + int(size)) % size;
-            float r2 = float(x * x + y * y);
-            float a = exp(-r2 / (2.0f * 1.3f * 1.3f)), b = exp(-r2 / (2.0f * 2.6f * 2.6f));
-            small += a * randomFour(q, 0u);
-            large += b * randomFour(q, 1u);
-            smallPower += a * a;
-            largePower += b * b;
+            float a = exp(-float(x * x + y * y) / (2.0f * 1.3f * 1.3f));
+            sum += a * randomFour(q, 0u);
+            power += a * a;
         }
     }
-    float4 mixed = 0.65f * small / sqrt(smallPower) + 0.76f * large / sqrt(largePower);
-    out.write(float4(0.95f * mixed.w + 0.312f * mixed.xyz, 1.0f), gid);
+    out.write(sum / sqrt(power), gid);
+}
+
+// Tři barevné vrstvy z jednoho vzorku. `apart` = jak moc se od sebe liší.
+static inline float3 filmLayers(float4 t, float apart) {
+    float3 own = float3(t.z, -0.5f * (t.z + t.w), t.w);
+    return (t.x + apart * own) / sqrt(1.0f + apart * apart * float3(1.0f, 0.5f, 1.0f));
+}
+
+// Kolik zrna patří k danému jasu: v úplné černé trochu, nejvíc těsně nad ní, do světel ubývá.
+static inline float3 grainCurve(float3 encoded, constant FilmParams &film) {
+    float3 base = 0.75f + 0.25f * smoothstep(0.06f, 0.20f, encoded);
+    float3 low = smoothstep(0.10f, 0.22f, encoded) * (1.0f - smoothstep(0.27f, 0.47f, encoded));
+    float3 high = smoothstep(film.curve.z, film.curve.w, encoded);
+    return base * (1.0f + film.curve.x * low) * (1.0f - film.curve.y * high);
 }
 
 kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
@@ -298,32 +312,41 @@ kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
                         constant FilmParams &film [[buffer(2)]],
                         uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    bool textured = film.amount.x > 0.0f;
+    float4 small = float4(0.0f), large = float4(0.0f);
+    if (textured) {
+        constexpr sampler tiled(filter::linear, address::repeat);
+        float2 at = float2(gid) + 0.5f;
+        small = grain.sample(tiled, at * film.steps.x * film.flips.xy + film.place.xy);
+        large = grain.sample(tiled, at * film.steps.y * film.flips.zw + film.place.zw);
+    }
     float corner = cornerGain(p, gid, float(p.layout.z));
-    float3 camera = evenNoiseInverse(joinColor(withoutNoise(fine, coarse, clean, g, gid)), p);
+    // Nejjemnější kresbu skládají samotná zrna, proto není všude stejně ostrá.
+    float breakup = 1.0f + g.color.z * small.y;
+    float3 camera = evenNoiseInverse(joinColor(withoutNoise(fine, coarse, clean, g, gid, breakup)), p);
     float3 linear = toTarget(camera, p, corner);
-    if (film.amount.x > 0.0f) {
-        // Světlo odražené od podložky filmu se vrací hlavně do červené vrstvy.
+    if (textured) {
+        // Světlo odražené od podložky filmu se vrací hlavně do červené vrstvy, slabě se rozlije i do okolí.
         constexpr sampler smooth(filter::linear, address::clamp_to_edge);
         float2 uv = (float2(gid) + 0.5f) / float2(out.get_width(), out.get_height());
-        linear += glow.sample(smooth, uv).x * film.amount.y * float3(1.0f, 0.32f, 0.08f);
-        linear += film.amount.z;
+        float2 light = glow.sample(smooth, uv).xy;
+        linear += light.x * film.amount.y * float3(1.0f, 0.30f, 0.06f);
+        linear += light.y * film.amount.z + film.amount.w;
     }
     float3 encoded = encodeLog(linear);
-    if (film.amount.x > 0.0f) {
-        constexpr sampler tiled(filter::linear, address::repeat);
-        float2 at = (float2(gid) + 0.5f) * film.amount.w * film.place.zw / float(grain.get_width()) + film.place.xy;
-        // Každá barevná vrstva má vlastní zrno a řídí se světlem, které dopadlo právě na ni:
-        // nejvíc ho je ve středních tónech, méně v hlubokých stínech a ve světlech.
-        float3 strength = (0.6f + 0.4f * smoothstep(0.15f, 0.4f, encoded))
-                        * (1.0f - 0.35f * smoothstep(0.6f, 0.95f, encoded));
+    if (textured) {
+        // Každá barevná vrstva má vlastní zrno a řídí se světlem, které dopadlo právě na ni.
+        float k = film.layers.w;
+        float3 mixed = film.steps.z * filmLayers(small, 0.30f) * (1.0f + k * large.y) / sqrt(1.0f + k * k)
+                     + film.steps.w * filmLayers(large, 0.12f);
         // Základ zrna je skutečný šum senzoru. Dopočítá se jen to, co do filmového zrna chybí,
         // takže ve tmě, kde senzor zrní sám, se skoro nic nepřidá.
         float3 light = max(linear, 0.0f);
         float3 wave = g.keep.z * sqrt(p.noise.x * max(camera, 0.0f) + p.noise.y) * (p.row0.w * corner);
         float3 own = 0.5f * (encodeLog(light + wave) - encodeLog(light - wave));
-        float3 wanted = strength * film.amount.x;
+        float3 wanted = grainCurve(encoded, film) * film.amount.x * film.layers.xyz;
         float3 missing = sqrt(max(wanted * wanted - own * own, 0.0f));
-        encoded = clamp(encoded + grain.sample(tiled, at).xyz * missing, 0.0f, 1.0f);
+        encoded = clamp(encoded + mixed * missing, 0.0f, 1.0f);
     }
     out.write(float4(encoded, min(1.0f / corner, 1.0f)), gid);
 }

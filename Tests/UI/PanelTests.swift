@@ -84,6 +84,21 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 60), "přehrávač se neotevřel")
         app.buttons["Log"].tap()
         app.buttons["Rec.709"].tap()
+        app.buttons["Moderní filmy"].tap()
+        let matrix = app.buttons["Matrix"]
+        XCTAssertTrue(matrix.waitForExistence(timeout: 5), "chybí filmové vzhledy")
+        matrix.tap()
+        XCTAssertTrue(matrix.isSelected, "vzhled se nevybral")
+        // Přejetí po obrazu doleva přepne na další vzhled v pořadí.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.35)))
+        let next = app.buttons["Blade Runner 2049"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5), "přejetí nepřepnulo vzhled")
+        XCTAssertTrue(next.isSelected, "přejetí nepřepnulo vzhled")
+        app.buttons["Skrýt vzhledy"].tap()
+        XCTAssertTrue(matrix.waitForNonExistence(timeout: 3), "nabídka vzhledů nejde zavřít")
+        app.buttons["Zobrazit vzhledy"].tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 5), "nabídka vzhledů nejde otevřít")
         export.tap()
         XCTAssertTrue(app.buttons["1920"].waitForExistence(timeout: 20), "chybí nastavení exportu")
         app.buttons["16:9"].tap()

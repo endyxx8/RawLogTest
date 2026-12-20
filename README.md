@@ -50,7 +50,9 @@ Barvy ve false color: zelená je střední šedá, růžová světlá pleť, ora
 
 Klipy se ukládají do galerie v aplikaci, kde je u každého vidět log, kodek a rozlišení přečtené ze souboru. Log je i v názvu souboru. Tlačítkem se šipkou uložíš klip do Fotek, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
 
-Klepnutím klip přehraješ v normálních barvách. Dole přepneš mezi Rec.709, svou LUT a původním logem, soubor se tím nemění.
+Klepnutím klip přehraješ v normálních barvách. Dole přepínáš vzhledy ve skupinách Základ (Rec.709, svoje LUT, Log), Moderní filmy, Staré filmy, Materiály a YouTube. Na dlaždicích vidíš náhled ze svého klipu, přejetím prstu po obrazu do strany přejdeš na další vzhled. Soubor se tím nemění, pořád je v logu.
+
+Při exportu se vybraný vzhled zapeče jen do nové kopie. Filmový vzhled jde taky poslat jako soubor .cube a použít v DaVinci Resolve na původní log. Vzhledy jsou vlastní, dopočítané podle barev a kontrastu zhruba 50 záběrů z každého filmu, nejde o oficiální LUT.
 
 Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštění sama dokončí rozdělaný klip a dá ho do galerie. Chybět může nanejvýš pár posledních sekund.
 
@@ -58,7 +60,7 @@ Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštěn
 
 ## Film
 
-Tlačítko vlevo dole v obrazu přepíná Bez filmu, 8mm, 16mm, 35mm a 70mm. 8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru, v každé barevné vrstvě se řídí jejím světlem a doplní se jen to, co do vzhledu filmu chybí. Profil také rozpije silná světla a zvedne černou.
+Tlačítko vlevo dole v obrazu přepíná Bez filmu, 8mm, 16mm, 35mm a 70mm. 8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru, v každé barevné vrstvě se řídí jejím světlem a doplní se jen to, co do vzhledu filmu chybí. Nejvíc ho je ve stínech a středních tónech, ve světlech ubývá a zároveň rozrušuje nejjemnější kresbu. Silná světla mají načervenalou záři a černá se zvedá podle toho, kolik světla je v záběru.
 
 Barvy zůstanou v logu. Profil se zapisuje přímo do záznamu a zpátky odstranit nejde, pro úplně čistý log vyber Bez filmu. Formát najdeš i v Nastavení > Obraz.
 

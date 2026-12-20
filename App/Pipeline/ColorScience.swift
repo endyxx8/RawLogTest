@@ -46,6 +46,13 @@ enum ColorScience {
         return 0
     }
 
+    static func decodeAppleLog(_ p: Double) -> Double {
+        let r0 = -0.05641088, rt = 0.01, c = 47.28711236
+        let beta = 0.00964052, gamma = 0.08550479, delta = 0.69336945
+        if p >= c * (rt - r0) * (rt - r0) { return exp2((p - delta) / gamma) - beta }
+        return (max(p, 0) / c).squareRoot() + r0
+    }
+
     // MARK: Teplota barev
 
     /// Barva absolutně černého tělesa (aproximace Kim a kol., 1667 až 25000 K).

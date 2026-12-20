@@ -138,15 +138,25 @@ enum FilmTexture: String, CaseIterable, Identifiable, Codable {
         return all[((all.firstIndex(of: self) ?? 0) + 1) % all.count]
     }
 
+    /// Vlastnosti filmu odečtené ze skenů a z technických listů. Velikosti jsou v bodech při šířce 4032.
     struct Look {
-        /// Síla zrna v hodnotách logu a jeho velikost proti základnímu vzorku.
-        var grain: Float = 0, size: Float = 1
-        /// Kolik silného světla se rozpije do okolí a jak daleko.
-        var glow: Float = 0, reach: Float = 1
-        /// O kolik se lineárně zvedne černá.
-        var fog: Float = 0
-        /// Kolik zbude z kresby, od nejjemnější po nejhrubší.
+        /// Síla zrna v logu při střední šedé a její podíl v červené, zelené a modré vrstvě.
+        var grain: Float = 0
+        var layers = SIMD3<Float>(1, 1, 1)
+        /// Velikost jemného a hrubého zrna, podíl hrubého.
+        var fine: Float = 1, coarse: Float = 1, share: Float = 0
+        /// O kolik je zrno silnější ve stínech a slabší ve světlech, a odkud kam ve světlech ubývá.
+        var shadows: Float = 0, lights: Float = 0
+        var fade = SIMD2<Float>(0.5, 0.9)
+        /// Kresba od nejjemnějších detailů po hrubé, pro barvy ještě méně (R-G a B-G).
         var detail: [Float] = [1, 1, 1, 1]
+        var color = SIMD2<Float>(1, 1)
+        /// Jak moc zrno rozrušuje nejjemnější kresbu.
+        var breakup: Float = 0
+        /// Záře kolem silných světel: síla, dosah a slabé široké rozlití.
+        var halation: Float = 0, reach: Float = 1, spill: Float = 0
+        /// Zvednutí černé: stálé a podle množství světla v záběru.
+        var fog: Float = 0, flare: Float = 0
         /// Vyhlazení při skládání velikostí, aby v měkkém obrazu nebyly vidět čtverečky.
         var blend: Float = 0
     }
@@ -154,14 +164,26 @@ enum FilmTexture: String, CaseIterable, Identifiable, Codable {
     var look: Look {
         switch self {
         case .off: return Look()
-        case .mm8: return Look(grain: 0.0100, size: 1.60, glow: 0.060, reach: 2.2, fog: 0.009,
-                               detail: [0.10, 0.28, 0.62, 0.90], blend: 0.40)
-        case .mm16: return Look(grain: 0.0088, size: 0.95, glow: 0.055, reach: 1.5, fog: 0.007,
-                                detail: [0.22, 0.55, 0.88, 1], blend: 0.25)
-        case .mm35: return Look(grain: 0.0068, size: 0.72, glow: 0.045, reach: 1.0, fog: 0.005,
-                                detail: [0.48, 0.88, 1, 1])
-        case .mm70: return Look(grain: 0.0040, size: 0.55, glow: 0.030, reach: 0.6, fog: 0.003,
-                                detail: [0.75, 1, 1, 1])
+        case .mm8:
+            return Look(grain: 0.0112, layers: [1.15, 1, 1.05], fine: 2.35, coarse: 7.2, share: 0.44,
+                        shadows: 0.10, lights: 0.52, fade: [0.42, 0.78],
+                        detail: [0.10, 0.34, 0.82, 1.15], color: [0.80, 0.60], breakup: 0.22,
+                        halation: 0.024, reach: 7.0, spill: 0.008, fog: 0.003, flare: 0.010, blend: 0.40)
+        case .mm16:
+            return Look(grain: 0.0100, layers: [0.92, 1, 1.35], fine: 1.85, coarse: 5.2, share: 0.22,
+                        shadows: 0.28, lights: 0.28,
+                        detail: [0.24, 0.64, 1.02, 1.10], color: [0.85, 0.65], breakup: 0.20,
+                        halation: 0.022, reach: 3.2, spill: 0.007, fog: 0.002, flare: 0.008, blend: 0.15)
+        case .mm35:
+            return Look(grain: 0.0086, layers: [0.90, 1, 1.40], fine: 1.35, coarse: 4.0, share: 0.17,
+                        shadows: 0.32, lights: 0.25,
+                        detail: [0.56, 0.98, 1.10, 1.10], color: [0.90, 0.75], breakup: 0.15,
+                        halation: 0.020, reach: 1.5, spill: 0.006, fog: 0.0015, flare: 0.006)
+        case .mm70:
+            return Look(grain: 0.0060, layers: [0.90, 1, 1.40], fine: 0.85, coarse: 2.6, share: 0.10,
+                        shadows: 0.32, lights: 0.25,
+                        detail: [0.96, 1.08, 1.08, 1.06], color: [1, 0.90], breakup: 0.10,
+                        halation: 0.016, reach: 0.7, spill: 0.004, fog: 0.001, flare: 0.004)
         }
     }
 }

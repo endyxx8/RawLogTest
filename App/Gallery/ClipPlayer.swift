@@ -17,7 +17,8 @@ final class ClipPlayback: ObservableObject {
     private var resumeAfterScrub = false
     private var seeking = false
     private var wanted: CMTime?
-    private var described = false
+    /// Dorazil první snímek, jde z něj vyrobit náhledy.
+    @Published private(set) var hasImage = false
 
     func open(_ url: URL, hasLUT: Bool) async {
         guard player == nil else { return }
@@ -57,8 +58,8 @@ final class ClipPlayback: ObservableObject {
         let time = output.itemTime(forHostTime: CACurrentMediaTime())
         guard output.hasNewPixelBuffer(forItemTime: time),
               let image = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return nil }
-        if !described {
-            described = true
+        if !hasImage {
+            hasImage = true
             NSLog("RawLog prehravac: %@", ClipSource.describe(image))
             do { try ClipSource.checkColors(image) } catch { problem = error.localizedDescription }
         }
@@ -111,14 +112,35 @@ struct ClipPlayer: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @StateObject private var playback = ClipPlayback()
-    @State private var look = GalleryLook.rec709
+    @Environment(\.verticalSizeClass) private var height
+    @AppStorage("galleryLook") private var lastLook = ""
+    @AppStorage("galleryLooksOpen") private var looksOpen = true
+    @State private var look: GalleryLook
     @State private var showControls = true
+    /// Název vzhledu, který se na chvíli ukáže po přejetí prstem.
+    @State private var announced: String?
     @State private var exporting = false
+
+    init(engine: CameraEngine, url: URL) {
+        self.engine = engine
+        self.url = url
+        _look = State(initialValue: .last(lut: engine.lutName != nil))
+    }
+
+    private var hasLUT: Bool { engine.lutName != nil }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             picture
+            if let announced {
+                Text(announced)
+                    .font(.headline)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
             if let problem = playback.problem {
                 Text("Klip nejde přehrát: \(problem)")
                     .font(.footnote).multilineTextAlignment(.center).padding(24)
@@ -133,10 +155,11 @@ struct ClipPlayer: View {
             }
         }
         .statusBarHidden(!showControls)
-        .task { await playback.open(url, hasLUT: engine.lutName != nil) }
+        .task { await playback.open(url, hasLUT: hasLUT) }
         .task(id: hideKey) {
             // Při přehrávání ovládání samo zmizí, aby nepřekáželo v obrazu.
-            guard playback.isPlaying, showControls, !exporting else { return }
+            // S otevřenou nabídkou vzhledů zůstane, aby šlo v klidu vybírat.
+            guard playback.isPlaying, showControls, !looksOpen, !exporting else { return }
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             if !Task.isCancelled { withAnimation(.easeOut(duration: 0.3)) { showControls = false } }
         }
@@ -144,6 +167,12 @@ struct ClipPlayer: View {
             if phase == .active { playback.canvas?.refresh() }
         }
         .onDisappear { playback.pause() }
+        .onChange(of: look) { _, now in lastLook = now.title }
+        .task(id: announced) {
+            guard announced != nil else { return }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if !Task.isCancelled { withAnimation { announced = nil } }
+        }
         // Galerie je pod přehrávačem, její hlášení by odsud nebylo vidět.
         .alert("Uložení do Fotek", isPresented: Binding(
             get: { engine.photosError != nil }, set: { if !$0 { engine.photosError = nil } })) {
@@ -152,12 +181,24 @@ struct ClipPlayer: View {
             Text(engine.photosError ?? "")
         }
         .sheet(isPresented: $exporting) {
-            ExportSheet(url: url, hasLUT: engine.lutName != nil, look: look, time: playback.position)
+            ExportSheet(url: url, hasLUT: hasLUT, look: look, time: playback.position)
         }
     }
 
     /// Každá změna spustí odpočet schování znovu.
-    private var hideKey: String { "\(playback.isPlaying) \(showControls) \(look.rawValue)" }
+    private var hideKey: String { "\(playback.isPlaying) \(showControls) \(looksOpen) \(look.title)" }
+
+    /// Při přehrávání by se náhledy měnily pořád, obnoví se proto až při zastavení nebo posunu.
+    private var moment: String {
+        "\(playback.hasImage) \(playback.isPlaying ? -1 : Int(playback.position * 4))"
+    }
+
+    private func step(_ by: Int) {
+        let all = GalleryLook.everything(lut: hasLUT)
+        let now = all.firstIndex(of: look) ?? 0
+        look = all[(now + by + all.count) % all.count]
+        withAnimation { announced = look.title }
+    }
 
     private var picture: some View {
         ZStack {
@@ -169,6 +210,11 @@ struct ClipPlayer: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } }
+                // Přejetí do strany přepne na další nebo předchozí vzhled, i když je ovládání schované.
+                .gesture(DragGesture(minimumDistance: 30).onEnded { drag in
+                    let move = drag.translation
+                    if abs(move.width) > 50, abs(move.width) > abs(move.height) * 1.5 { step(move.width < 0 ? 1 : -1) }
+                })
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -204,8 +250,9 @@ struct ClipPlayer: View {
 
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Chips(values: GalleryLook.available(lut: engine.lutName != nil), selected: look,
-                  label: { $0.rawValue }, action: { look = $0 })
+            if looksOpen {
+                LookPicker(canvas: playback.canvas, hasLUT: hasLUT, moment: moment, look: $look)
+            }
             HStack(spacing: 12) {
                 Button { playback.toggle() } label: {
                     Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
@@ -218,6 +265,17 @@ struct ClipPlayer: View {
                 Text(Self.clock(playback.position))
                 timeline
                 Text(Self.clock(playback.duration))
+                Button { withAnimation(.easeOut(duration: 0.2)) { looksOpen.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "camera.filters").font(.title3)
+                        if height == .compact { Text(look.title).lineLimit(1) }
+                    }
+                    .foregroundStyle(looksOpen ? Color.accent : Color.white)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(looksOpen ? "Skrýt vzhledy" : "Zobrazit vzhledy")
             }
             .font(.system(size: 13, weight: .medium).monospacedDigit())
         }

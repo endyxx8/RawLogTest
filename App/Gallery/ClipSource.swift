@@ -1,23 +1,78 @@
 import AVFoundation
 
 /// V jakých barvách se hotový klip ukazuje a exportuje.
-enum GalleryLook: String, CaseIterable, Identifiable {
-    case rec709 = "Rec.709"
-    case lut = "LUT"
-    case log = "Log"
+enum GalleryLook: Hashable, Identifiable {
+    case rec709
+    case lut
+    case log
+    case film(FilmLook)
 
-    var id: String { rawValue }
+    var id: String { title }
+
+    var title: String {
+        switch self {
+        case .rec709: return "Rec.709"
+        case .lut: return "LUT"
+        case .log: return "Log"
+        case .film(let look): return look.name
+        }
+    }
 
     /// Číslo režimu v Gallery.metal.
     var code: UInt32 {
         switch self {
         case .log: return 0
         case .rec709: return 1
-        case .lut: return 2
+        case .lut, .film: return 2
         }
     }
 
+    var filmLook: FilmLook? {
+        if case .film(let look) = self { return look }
+        return nil
+    }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(title) }
+
     static func available(lut: Bool) -> [GalleryLook] { lut ? [.rec709, .lut, .log] : [.rec709, .log] }
+
+    /// Všechno za sebou, tak jak se přepíná přejetím prstu po obrazu.
+    static func everything(lut: Bool) -> [GalleryLook] {
+        LookGroup.allCases.flatMap { $0.looks(lut: lut) }
+    }
+
+    /// Naposledy vybraný vzhled.
+    static func last(lut: Bool) -> GalleryLook {
+        titled(UserDefaults.standard.string(forKey: "galleryLook") ?? "", lut: lut) ?? .rec709
+    }
+
+    static func titled(_ title: String, lut: Bool) -> GalleryLook? { everything(lut: lut).first { $0.title == title } }
+}
+
+/// Skupiny vzhledů v galerii.
+enum LookGroup: Hashable, CaseIterable {
+    case basic
+    case film(FilmLook.Group)
+
+    static var allCases: [LookGroup] { [.basic] + FilmLook.Group.allCases.map { .film($0) } }
+
+    var title: String {
+        switch self {
+        case .basic: return "Základ"
+        case .film(let group): return group.rawValue
+        }
+    }
+
+    func looks(lut: Bool) -> [GalleryLook] {
+        switch self {
+        case .basic: return GalleryLook.available(lut: lut)
+        case .film(let group): return FilmLook.all.filter { $0.group == group }.map { .film($0) }
+        }
+    }
+
+    init(_ look: GalleryLook) {
+        if let film = look.filmLook { self = .film(film.group) } else { self = .basic }
+    }
 }
 
 /// LUT, který už je v aplikaci nahraný pro náhled kamery.

@@ -55,7 +55,8 @@ struct LibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Hotovo") { dismiss() } }
             }
             .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
-            .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil) }
+            .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil,
+                                                                look: .last(lut: engine.lutName != nil)) }
             .onAppear {
                 // Dokud není otevřený přehrávač ani export, jde zbytky po minulých exportech bezpečně smazat.
                 if playing == nil, exporting == nil { ExportFolder.clean() }

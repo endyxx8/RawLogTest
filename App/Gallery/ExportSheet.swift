@@ -126,6 +126,7 @@ struct ExportSheet: View {
     @State private var shape = 0
     @State private var position = 0.5
     @State private var longSide = 0
+    @State private var cube: URL?
 
     /// První je celý obraz.
     private static let shapes: [GuideAspect?] = [nil, .scope, .flat, .wide, .square, .social, .vertical]
@@ -217,9 +218,14 @@ struct ExportSheet: View {
     private func setup(_ clip: ClipSource, _ frame: ExportFrame) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             group("Vzhled") {
-                Chips(values: GalleryLook.available(lut: hasLUT), selected: look,
-                      label: { $0.rawValue }, action: { look = $0 })
+                LookPicker(canvas: model.canvas, hasLUT: hasLUT, moment: "\(model.canvas != nil)", look: $look)
                 Text(lookNote).font(.caption).foregroundStyle(.secondary)
+                if let cube {
+                    ShareLink(item: cube) {
+                        Label("LUT pro DaVinci (.cube)", systemImage: "square.and.arrow.up").font(.footnote)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
             group("Výřez") {
                 Chips(values: Array(Self.shapes.indices), selected: shape,
@@ -235,6 +241,12 @@ struct ExportSheet: View {
             }
             mainButton("Exportovat") { model.start(url, options: options) }
         }
+        .task(id: look) {
+            cube = nil
+            guard let film = look.filmLook else { return }
+            let file = await Self.writeCube(film, clip.profile)
+            if !Task.isCancelled { cube = file }
+        }
     }
 
     private func sizeChips(_ sizes: [Int]) -> some View {
@@ -242,10 +254,21 @@ struct ExportSheet: View {
               label: { $0 == 0 ? "Původní" : "\($0)" }, action: { longSide = $0 })
     }
 
+    /// Vybraný vzhled jako soubor, aby šly stejné barvy nasadit na log v DaVinci.
+    private nonisolated static func writeCube(_ film: FilmLook, _ profile: LogTarget) async -> URL? {
+        let name = "RawLog_\(film.fileTag)_\(profile == .appleLog ? "AppleLog" : "AppleLog2").cube"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        return await Task.detached(priority: .userInitiated) {
+            do { try film.cubeText(profile).write(to: file, atomically: true, encoding: .utf8) } catch { return nil }
+            return file
+        }.value
+    }
+
     private var lookNote: String {
         switch look {
         case .rec709: return "Hotové barvy jako v náhledu kamery, video jde rovnou sdílet."
         case .lut: return "Barvy podle LUT, který je nahraný v nastavení."
+        case .film: return "Vzhled se zapeče jen do téhle kopie, klip v aplikaci zůstane v logu."
         case .log: return "Šedý obraz pro další úpravy, se značkou logu jako originál."
         }
     }

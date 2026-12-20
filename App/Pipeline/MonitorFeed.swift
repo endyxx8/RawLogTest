@@ -179,8 +179,8 @@ final class MonitorFeed {
         p.row0 = row(rows.columns.0)
         p.row1 = row(rows.columns.1)
         p.row2 = row(rows.columns.2)
-        let look: UInt32 = settings.falseColor ? 3 : settings.monitor == .log ? 0 : settings.monitor == .lut ? 2 : 1
-        p.options = SIMD4(look, settings.zebra ? 1 : 0, settings.peaking ? 1 : 0, UInt32(quarterTurns))
+        let mode: UInt32 = settings.falseColor ? 3 : settings.monitor == .log ? 0 : settings.monitor == .lut ? 2 : 1
+        p.options = SIMD4(mode, settings.zebra ? 1 : 0, settings.peaking ? 1 : 0, UInt32(quarterTurns))
         p.values = SIMD4(Float(frame.clip * exp2(-settings.zebraLevel.stopsBelowClip)), Float(frame.clip),
                          loupe ? 3 : 1, Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1)))
         encoder.setRenderPipelineState(pipeline)

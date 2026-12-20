@@ -25,6 +25,7 @@ final class GalleryRenderer {
     private let cache: CVMetalTextureCache
     private var lut: MTLTexture
     private var working: MTLTexture?
+    private var films: [String: MTLTexture] = [:]
 
     init(lut cube: CubeLUT?) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue(),
@@ -51,7 +52,7 @@ final class GalleryRenderer {
         // Shader chce nějaký LUT vždycky, i když se zrovna nepoužije.
         let neutral = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"
         let chosen = try cube ?? CubeLUT(text: neutral)
-        self.lut = try Self.makeLUT(chosen, device: device)
+        self.lut = try Self.makeLUT(size: chosen.size, values: chosen.values, device: device)
     }
 
     /// Nakreslí snímek doprostřed displeje s černými okraji. `crop` je ve vzpřímených pixelech klipu.
@@ -74,7 +75,7 @@ final class GalleryRenderer {
         encoder.setRenderPipelineState(display)
         encoder.setFragmentTexture(planes.luma, index: 0)
         encoder.setFragmentTexture(planes.chroma, index: 1)
-        encoder.setFragmentTexture(lut, index: 2)
+        encoder.setFragmentTexture(table(look, clip), index: 2)
         encoder.setFragmentBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
@@ -103,7 +104,7 @@ final class GalleryRenderer {
         encoder.setComputePipelineState(render)
         encoder.setTexture(source.luma, index: 0)
         encoder.setTexture(source.chroma, index: 1)
-        encoder.setTexture(lut, index: 2)
+        encoder.setTexture(table(look, clip), index: 2)
         encoder.setTexture(rgb, index: 3)
         dispatch(encoder, render, width, height)
 
@@ -117,6 +118,57 @@ final class GalleryRenderer {
         buffer.waitUntilCompleted()
         withExtendedLifetime(keep) {}
         if let error = buffer.error { throw error }
+    }
+
+    /// Malý obrázek do nabídky vzhledů.
+    func thumbnail(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, width: Int, height: Int) -> CGImage? {
+        let whole = CGSize(width: clip.uprightWidth, height: clip.uprightHeight)
+        let scale = min(whole.width / CGFloat(width), whole.height / CGFloat(height))
+        let size = CGSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
+        let crop = CGRect(x: (whole.width - size.width) / 2, y: (whole.height - size.height) / 2,
+                          width: size.width, height: size.height)
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .shared
+        var keep: [CVMetalTexture] = []
+        guard let planes = wrapPlanes(image, usage: .shaderRead, keep: &keep),
+              let small = device.makeTexture(descriptor: d),
+              let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
+            return nil
+        }
+        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
+        encoder.setComputePipelineState(render)
+        encoder.setTexture(planes.luma, index: 0)
+        encoder.setTexture(planes.chroma, index: 1)
+        encoder.setTexture(table(look, clip), index: 2)
+        encoder.setTexture(small, index: 3)
+        dispatch(encoder, render, width, height)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        withExtendedLifetime(keep) {}
+        guard buffer.error == nil else { return nil }
+
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        small.getBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        guard let data = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return nil
+        }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    /// Tabulka barev pro daný vzhled. Filmové se počítají, až když jsou potřeba.
+    private func table(_ look: GalleryLook, _ clip: ClipSource) -> MTLTexture {
+        guard let film = look.filmLook else { return lut }
+        let key = film.name + clip.profile.rawValue
+        if let ready = films[key] { return ready }
+        guard let made = try? Self.makeLUT(size: 33, values: film.cube(clip.profile), device: device) else { return lut }
+        films[key] = made
+        return made
     }
 
     private static func params(clip: ClipSource, look: GalleryLook, crop: CGRect,
@@ -138,19 +190,19 @@ final class GalleryRenderer {
 
     // MARK: Paměť GPU
 
-    private static func makeLUT(_ cube: CubeLUT, device: MTLDevice) throws -> MTLTexture {
+    private static func makeLUT(size: Int, values: [Float], device: MTLDevice) throws -> MTLTexture {
         let d = MTLTextureDescriptor()
         d.textureType = .type3D
         d.pixelFormat = .rgba16Float
-        d.width = cube.size
-        d.height = cube.size
-        d.depth = cube.size
+        d.width = size
+        d.height = size
+        d.depth = size
         d.usage = .shaderRead
         d.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: d) else { throw SimpleError("Málo paměti GPU") }
-        let half = cube.values.map { Float16($0) }
-        texture.replace(region: MTLRegionMake3D(0, 0, 0, cube.size, cube.size, cube.size), mipmapLevel: 0, slice: 0,
-                        withBytes: half, bytesPerRow: cube.size * 8, bytesPerImage: cube.size * cube.size * 8)
+        let half = values.map { Float16($0) }
+        texture.replace(region: MTLRegionMake3D(0, 0, 0, size, size, size), mipmapLevel: 0, slice: 0,
+                        withBytes: half, bytesPerRow: size * 8, bytesPerImage: size * size * 8)
         return texture
     }
 

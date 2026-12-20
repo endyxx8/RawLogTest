@@ -48,5 +48,19 @@ for (name, white) in [("denní světlo", SIMD2(0.3127, 0.3290)), ("žárovka", S
     }
 }
 
+// Vzhledy pro galerii proti nezávislému výpočtu
+for (name, second, input, output) in filmLookReference {
+    guard let look = FilmLook.named(name) else {
+        check("vzhled \(name)", false)
+        continue
+    }
+    let code = SIMD3(input.0, input.1, input.2)
+    let linear = SIMD3(ColorScience.decodeAppleLog(code.x), ColorScience.decodeAppleLog(code.y), ColorScience.decodeAppleLog(code.z))
+    let color = look.color(ColorScience.toRec709(second ? .appleLog2 : .appleLog) * linear)
+    check("vzhled \(name)", close(color.x, output.0, 2e-3) && close(color.y, output.1, 2e-3) && close(color.z, output.2, 2e-3))
+}
+check("každý vzhled má kontrolu a jiný název", filmLookReference.count == FilmLook.all.count
+      && Set(FilmLook.all.map(\.name)).count == FilmLook.all.count)
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

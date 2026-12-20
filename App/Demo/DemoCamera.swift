@@ -190,6 +190,10 @@ enum DemoScript {
         jobs.append(("lut", 0, ExportOptions(look: .lut, aspect: nil, position: 0.5, longSide: 1920)))
         jobs.append(("log1_709", 1, ExportOptions(look: .rec709, aspect: nil, position: 0.5, longSide: 1920)))
         jobs.append(("portrait709", 2, ExportOptions(look: .rec709, aspect: .vertical, position: 0.5, longSide: 1920)))
+        if let matrix = FilmLook.named("Matrix") {
+            jobs.append(("matrix", 0, ExportOptions(look: .film(matrix), aspect: nil, position: 0.5, longSide: 1920)))
+            jobs.append(("matrix_log1", 1, ExportOptions(look: .film(matrix), aspect: nil, position: 0.5, longSide: 1920)))
+        }
         // Obrací hodnoty, takže se pozná, že se LUT opravdu použil.
         let negative = "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0"
 
