@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 /// Cílový záznam. Obě varianty mají stejnou křivku, liší se jen gamut.
-enum LogTarget: String, CaseIterable, Identifiable {
+enum LogTarget: String, CaseIterable, Identifiable, Codable {
     case appleLog2 = "Apple Log 2"
     case appleLog = "Apple Log"
 
@@ -43,6 +43,45 @@ enum ColorScience {
         if r >= rt { return gamma * log2(r + beta) + delta }
         if r >= r0 { return c * (r - r0) * (r - r0) }
         return 0
+    }
+
+    // MARK: Teplota barev
+
+    /// Barva absolutně černého tělesa (aproximace Kim a kol., 1667 až 25000 K).
+    static func xy(kelvin: Double) -> SIMD2<Double> {
+        let t = min(max(kelvin, 1667), 25000)
+        let x = t <= 4000
+            ? -0.2661239e9 / (t * t * t) - 0.2343589e6 / (t * t) + 0.8776956e3 / t + 0.179910
+            : -3.0258469e9 / (t * t * t) + 2.1070379e6 / (t * t) + 0.2226347e3 / t + 0.240390
+        let y: Double
+        if t <= 2222 {
+            y = -1.1063814 * x * x * x - 1.34811020 * x * x + 2.18555832 * x - 0.20219683
+        } else if t <= 4000 {
+            y = -0.9549476 * x * x * x - 1.37418593 * x * x + 2.09137015 * x - 0.16748867
+        } else {
+            y = 3.0817580 * x * x * x - 5.87338670 * x * x + 3.75112997 * x - 0.37001483
+        }
+        return SIMD2(x, y)
+    }
+
+    /// Jak kamera vidí bílou dané teploty. Kladný odstín obraz posune do purpurové, záporný do zelené.
+    static func neutral(kelvin: Double, tint: Double, info: RawColorInfo) -> SIMD3<Double>? {
+        guard let first = info.colorMatrix1 ?? info.colorMatrix2 else { return nil }
+        let second = info.colorMatrix2 ?? first
+        let i1 = 1 / info.temperature1, i2 = 1 / info.temperature2
+        let weight = abs(i1 - i2) > 1e-9 ? min(max((1 / kelvin - i1) / (i2 - i1), 0), 1) : 0
+        var n = (first * (1 - weight) + second * weight) * xyToXYZ(xy(kelvin: kelvin))
+        guard n.x > 0.01, n.y > 0.01, n.z > 0.01 else { return nil }
+        n.y *= exp2(tint / 100)
+        return n / n.y
+    }
+
+    /// Lineární RGB záznamu -> lineární Rec. 709, jen pro zobrazení.
+    static func toRec709(_ target: LogTarget) -> simd_double3x3 {
+        func xyz(_ x: Double, _ y: Double) -> SIMD3<Double> { SIMD3(x, y, 1 - x - y) }
+        let m = simd_double3x3(columns: (xyz(0.64, 0.33), xyz(0.30, 0.60), xyz(0.15, 0.06)))
+        let rec709 = m * simd_double3x3(diagonal: m.inverse * xyToXYZ(d65))
+        return rec709.inverse * rgbToXYZ(target)
     }
 
     // MARK: Matice

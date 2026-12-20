@@ -71,6 +71,13 @@ static inline float appleLog(float r) {
     return 0.0f;
 }
 
+static inline float appleLogInverse(float p) {
+    const float r0 = -0.05641088f, rt = 0.01f, c = 47.28711236f;
+    const float beta = 0.00964052f, gamma = 0.08550479f, delta = 0.69336945f;
+    if (p >= c * (rt - r0) * (rt - r0)) { return exp2((p - delta) / gamma) - beta; }
+    return sqrt(max(p, 0.0f) / c) + r0;
+}
+
 // 1. průchod: RAW -> log RGB v cílovém gamutu
 kernel void developRaw(texture2d<uint, access::read> raw [[texture(0)]],
                        texture2d<float, access::write> out [[texture(1)]],
@@ -122,4 +129,110 @@ kernel void packVideo(texture2d<float, access::read> rgb [[texture(0)]],
     float cb = 512.0f + 896.0f * (mean.z - luma) / 1.8814f;
     float cr = 512.0f + 896.0f * (mean.x - luma) / 1.4746f;
     chromaOut.write(float4(pack10(cb), pack10(cr), 0.0f, 0.0f), gid);
+}
+
+// 3. průchod: zmenšenina pro displej a histogram (4 x 128 sloupců: R, G, B, jas)
+kernel void makeMonitor(texture2d<float, access::read> rgb [[texture(0)]],
+                        texture2d<float, access::write> out [[texture(1)]],
+                        device atomic_uint *histogram [[buffer(0)]],
+                        constant uint &factor [[buffer(1)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
+    float3 sum = float3(0.0f);
+    for (uint y = 0; y < factor; y++) {
+        for (uint x = 0; x < factor; x++) { sum += rgb.read(gid * factor + uint2(x, y)).xyz; }
+    }
+    float3 c = sum / float(factor * factor);
+    out.write(float4(c, 1.0f), gid);
+    uint4 bin = min(uint4(float4(c, lumaOf(c)) * 128.0f), 127u);
+    for (uint i = 0; i < 4; i++) {
+        atomic_fetch_add_explicit(&histogram[i * 128u + bin[i]], 1u, memory_order_relaxed);
+    }
+}
+
+// MARK: Zobrazení
+
+// Musí odpovídat struktuře DisplayParams v MonitorView.swift.
+struct DisplayParams {
+    float4 row0;    // matice cílový gamut -> Rec. 709
+    float4 row1;
+    float4 row2;
+    uint4 options;  // x = režim (0 log, 1 Rec.709, 2 LUT, 3 false color), y = zebra, z = peaking, w = otočení po 90°
+    float4 values;  // x = hranice zebry (lineárně), y = přepal senzoru, z = přiblížení, w = čas
+};
+
+struct VertexOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex VertexOut monitorVertex(uint id [[vertex_id]]) {
+    float2 uv = float2(float(id & 1u), float(id >> 1u));
+    VertexOut out;
+    out.position = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 0.0f, 1.0f);
+    out.uv = uv;
+    return out;
+}
+
+static inline float2 toSensor(float2 uv, uint quarterTurns) {
+    switch (quarterTurns) {
+        case 1: return float2(uv.y, 1.0f - uv.x);
+        case 2: return float2(1.0f - uv.x, 1.0f - uv.y);
+        case 3: return float2(1.0f - uv.y, uv.x);
+        default: return uv;
+    }
+}
+
+// Barvy podle odstupu od střední šedé v clonách.
+static inline float3 falseColor(float luminance, float clip) {
+    if (luminance >= clip * 0.95f) { return float3(1.0f, 0.10f, 0.10f); }  // přepal
+    if (luminance >= clip * 0.70f) { return float3(1.0f, 0.55f, 0.10f); }  // méně než 1/2 EV rezervy
+    float ev = log2(max(luminance, 1e-5f) / 0.18f);
+    if (ev < -6.0f) { return float3(0.35f, 0.10f, 0.55f); }                // ztracené stíny
+    if (ev < -4.0f) { return float3(0.10f, 0.25f, 0.80f); }                // hluboké stíny
+    if (abs(ev) < 0.25f) { return float3(0.20f, 0.75f, 0.30f); }           // střední šedá
+    if (ev > 0.5f && ev < 1.1f) { return float3(0.95f, 0.60f, 0.65f); }    // světlá pleť
+    float grey = clamp((ev + 6.0f) / 10.0f, 0.05f, 0.95f);
+    return float3(grey);
+}
+
+fragment float4 monitorFragment(VertexOut in [[stage_in]],
+                                texture2d<float> image [[texture(0)]],
+                                texture3d<float> lut [[texture(1)]],
+                                constant DisplayParams &p [[buffer(0)]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 uv = (in.uv - 0.5f) / p.values.z + 0.5f;
+    uv = toSensor(uv, p.options.w);
+    float3 encoded = image.sample(smooth, uv).xyz;
+    float3 linear = float3(appleLogInverse(encoded.x), appleLogInverse(encoded.y), appleLogInverse(encoded.z));
+    float luminance = lumaOf(linear);
+
+    float3 color;
+    if (p.options.x == 0) {
+        color = encoded;
+    } else if (p.options.x == 2) {
+        float size = float(lut.get_width());
+        color = lut.sample(smooth, clamp(encoded, 0.0f, 1.0f) * (size - 1.0f) / size + 0.5f / size).xyz;
+    } else if (p.options.x == 3) {
+        color = falseColor(luminance, p.values.y);
+    } else {
+        float3 x = max(float3(dot(p.row0.xyz, linear), dot(p.row1.xyz, linear), dot(p.row2.xyz, linear)), 0.0f) * 1.2f;
+        x = min(x * (1.0f + x / 36.0f) / (1.0f + x), 1.0f); // měkké stlačení světel
+        color = select(1.099f * pow(x, float3(0.45f)) - 0.099f, 4.5f * x, x < 0.018f);
+    }
+
+    if (p.options.z == 1) { // zvýraznění ostrých hran
+        float2 d = 1.0f / float2(image.get_width(), image.get_height());
+        float l = lumaOf(image.sample(smooth, uv - float2(d.x, 0.0f)).xyz);
+        float r = lumaOf(image.sample(smooth, uv + float2(d.x, 0.0f)).xyz);
+        float t = lumaOf(image.sample(smooth, uv - float2(0.0f, d.y)).xyz);
+        float b = lumaOf(image.sample(smooth, uv + float2(0.0f, d.y)).xyz);
+        float edge = length(float2(r - l, b - t));
+        color = mix(color, float3(0.15f, 1.0f, 0.35f), smoothstep(0.05f, 0.09f, edge));
+    }
+    if (p.options.y == 1 && luminance >= p.values.x) { // běžící šrafy
+        float stripe = fract((in.position.x + in.position.y) / 18.0f + p.values.w);
+        color = stripe < 0.45f ? float3(0.0f) : color;
+    }
+    return float4(clamp(color, 0.0f, 1.0f), 1.0f);
 }

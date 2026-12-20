@@ -1,7 +1,7 @@
 import AVFoundation
 import AudioToolbox
 
-/// Jeden způsob, jak po iOS chtít RAW snímky. Měření porovná všechny.
+/// Jeden způsob, jak po iOS chtít RAW snímky. Kalibrace vybere nejrychlejší.
 struct CaptureMode: Identifiable, Equatable {
     let name: String
     let zeroShutterLag: Bool
@@ -25,7 +25,7 @@ struct StreamStats {
     var errors = 0
     var lastError: String?
     var latencySum = 0.0
-    var timestamps: [Double] = []
+    var timestamps: [Double] = [] // jen posledních pár set
 
     /// Při ZSL může iOS vrátit tentýž snímek dvakrát. Počítají se jen různé.
     var uniqueTimestamps: [Double] {
@@ -50,6 +50,16 @@ struct StreamStats {
     }
 
     var averageLatencyMs: Double { delivered > 0 ? latencySum / Double(delivered) * 1000 : 0 }
+
+    var lines: [String] {
+        var result = [
+            "  senzor \(sensorFrames), vyžádáno \(requested), přišlo \(delivered), duplicitních \(duplicates)",
+            String(format: "  přeskočeno pro vytížení %d, nejdelší mezera %.0f ms, zpoždění %.0f ms",
+                   skippedBusy, longestGapMs, averageLatencyMs),
+        ]
+        if let lastError { result.append("  chyby: \(errors), poslední: \(lastError)") }
+        return result
+    }
 }
 
 /// Za každý snímek náhledu si řekne o jeden RAW snímek.
@@ -65,8 +75,9 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
     private var pixelFormat: OSType = 0
     private var pending: [Int64: PhotoProxy] = [:]
     private var stats = StreamStats()
-    private var onPhoto: ((AVCapturePhoto) -> Void)?
-    private var onDrained: ((StreamStats) -> Void)?
+    private var onFrame: ((RawFrame) -> Void)?
+    private var onFailure: ((String) -> Void)?
+    private var waiters: [(StreamStats) -> Void] = []
 
     override init() {
         super.init()
@@ -74,38 +85,47 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
         videoOutput.setSampleBufferDelegate(self, queue: queue)
     }
 
-    func start(mode: CaptureMode, pixelFormat: OSType, onPhoto: ((AVCapturePhoto) -> Void)?) {
+    func start(mode: CaptureMode, pixelFormat: OSType, onFrame: ((RawFrame) -> Void)?,
+               onFailure: ((String) -> Void)? = nil) {
         queue.async {
             self.stats = StreamStats()
             self.maxInFlight = mode.maxInFlight
             self.pixelFormat = pixelFormat
-            self.onPhoto = onPhoto
+            self.onFrame = onFrame
+            self.onFailure = onFailure
             self.running = true
         }
     }
 
-    /// Přestane žádat o snímky a počká, až dorazí ty rozpracované (nejdéle 3 s).
+    /// Přestane žádat o snímky a počká, až dorazí ty rozpracované (nejdéle 2 s).
     func stop(completion: @escaping (StreamStats) -> Void) {
         queue.async {
             self.running = false
-            self.onDrained = completion
+            self.waiters.append(completion)
             self.finishIfDrained()
-            self.queue.asyncAfter(deadline: .now() + 3) {
-                guard self.onDrained != nil, !self.running else { return }
-                if !self.pending.isEmpty {
-                    self.stats.lastError = "\(self.pending.count) snímků se nedokončilo"
-                    self.pending.removeAll()
-                }
+            guard !self.waiters.isEmpty else { return }
+            let stuck = Set(self.pending.keys)
+            self.queue.asyncAfter(deadline: .now() + 2) {
+                guard !self.running else { return }
+                let lost = self.pending.keys.filter { stuck.contains($0) }
+                guard !lost.isEmpty else { return }
+                self.stats.lastError = "\(lost.count) snímků se nedokončilo"
+                lost.forEach { self.pending[$0] = nil }
                 self.finishIfDrained()
             }
         }
     }
 
+    func readStats(_ completion: @escaping (StreamStats) -> Void) {
+        queue.async { completion(self.stats) }
+    }
+
     private func finishIfDrained() {
-        guard !running, pending.isEmpty, let done = onDrained else { return }
-        onDrained = nil
-        onPhoto = nil
-        done(stats)
+        guard !running, pending.isEmpty, !waiters.isEmpty else { return }
+        let done = waiters
+        waiters = []
+        onFrame = nil
+        done.forEach { $0(stats) }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
@@ -134,6 +154,8 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
             stats.errors += 1
             stats.lastError = error.localizedDescription
             running = false // stejné nastavení by selhalo pokaždé
+            onFailure?(error.localizedDescription)
+            finishIfDrained()
         }
     }
 
@@ -145,12 +167,13 @@ final class RawStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate 
                 self.stats.lastError = error.localizedDescription
                 return
             }
-            guard photo.isRawPhoto, photo.pixelBuffer != nil else { return }
+            guard photo.isRawPhoto, let pixels = photo.pixelBuffer else { return }
             let time = photo.timestamp.seconds
             self.stats.delivered += 1
             self.stats.timestamps.append(time)
+            if self.stats.timestamps.count > 900 { self.stats.timestamps.removeFirst(300) }
             if let now { self.stats.latencySum += max(0, now - time) }
-            self.onPhoto?(photo)
+            self.onFrame?(RawFrame(pixels: pixels, time: photo.timestamp, metadata: photo.metadata))
         }
     }
 

@@ -1,0 +1,932 @@
+import AVFoundation
+import Photos
+import SwiftUI
+import UIKit
+
+/// Jeden záznam. Mění se jen na frontě `work`.
+private final class Take {
+    let settings: CameraSettings
+    let rotation: CGFloat
+    let audioSettings: [String: Any]?
+    let group = DispatchGroup()
+    var recorder: ClipRecorder?
+    var readyAt = CMTime.zero
+    var start: CMTime?
+    var lastIndex = -1
+    var missing = 0
+    var gpuTimes: [Double] = []
+    var error: Error?
+    var notes: [String] = []
+
+    init(settings: CameraSettings, rotation: CGFloat, audioSettings: [String: Any]?) {
+        self.settings = settings
+        self.rotation = rotation
+        self.audioSettings = audioSettings
+    }
+}
+
+/// Co se má s RAW snímky dělat. Kopie nastavení pro frontu `work`.
+private struct Recipe {
+    var profile = LogTarget.appleLog2
+    var frame = FrameSize.openGate
+    var white = WhiteBalance.auto
+}
+
+final class CameraEngine: NSObject, ObservableObject {
+    enum Phase: Equatable {
+        case starting, denied, ready
+        case calibrating(String)
+        case failed(String)
+    }
+
+    // Všechno @Published se čte a mění jen na hlavním vlákně.
+    @Published private(set) var phase = Phase.starting
+    @Published var settings = CameraSettings.load() {
+        didSet { if settings != oldValue { settingsChanged(from: oldValue) } }
+    }
+    @Published private(set) var lenses: [Lens] = []
+    @Published private(set) var lens: Lens?
+    @Published private(set) var codecs: [ClipCodec] = [.hevc]
+    @Published private(set) var lutName: String?
+    @Published private(set) var rawSize = (width: 4032, height: 3024)
+
+    @Published private(set) var shutter = Shutter.auto
+    @Published private(set) var isoLocked: Float?      // nil = automaticky
+    @Published private(set) var bias: Float = 0
+    @Published private(set) var white = WhiteBalance.auto
+    @Published private(set) var focus = Focus.auto
+    @Published var loupe = false { didSet { monitor.loupe = loupe } }
+
+    @Published private(set) var isRecording = false
+    @Published private(set) var isSaving = false
+    @Published private(set) var frameCount = 0
+    @Published private(set) var missingFrames = 0
+
+    @Published private(set) var liveISO: Float = 0
+    @Published private(set) var liveShutter = 0.0
+    @Published private(set) var liveLens: Float = 0
+    @Published private(set) var liveFPS = 0.0
+    @Published private(set) var histogram: [UInt32] = []
+    @Published private(set) var clipCode = 1.0
+    @Published private(set) var audioLevel: Float = -80
+    @Published private(set) var freeMinutes: Int?
+    @Published private(set) var thermal = ProcessInfo.ThermalState.nominal
+    @Published private(set) var message: String?
+    @Published private(set) var report: [String] = []
+    @Published private(set) var measuredFPS = UserDefaults.standard.double(forKey: "measuredFPS")
+    @Published private(set) var clips: [URL] = []
+
+    let hardware = CameraHardware()
+    let monitor = MonitorFeed()
+
+    private let work = DispatchQueue(label: "raw.work", qos: .userInitiated)
+    private let writing = DispatchQueue(label: "clip.writing", qos: .userInitiated)
+    private let gpuSlots = DispatchSemaphore(value: RawProcessor.maxInFlight)
+
+    // work
+    private var processor: RawProcessor?
+    private var recipe = Recipe()
+    private var take: Take?
+    private var lastFrameTime = 0.0
+    private var recentTimes: [Double] = []
+    private var lastPublish = 0.0
+    // writing
+    private var audioTarget: ClipRecorder?
+    private var audioPower: Float = -80
+    // hlavní vlákno
+    private var mode = CaptureMode.all.first { $0.name == UserDefaults.standard.string(forKey: "captureMode") }
+    private var streaming = false
+    private var changes: Task<Void, Never>?
+    private var timer: Timer?
+    private var ticks = 0
+    private var started = false
+    private var audioSettings: [String: Any]?
+    private var messageID = 0
+    private var exposureTouched = Date.distantPast
+    #if targetEnvironment(simulator)
+    private let demo = DemoCamera()
+    #endif
+
+    /// Otočení rozhraní proti senzoru po 90 stupních. Nastavuje ho náhled.
+    var quarterTurns = 0 {
+        didSet { monitor.quarterTurns = quarterTurns }
+    }
+
+    // MARK: Start
+
+    func start() {
+        guard !started else { return }
+        started = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        refreshClips()
+        loadLUT()
+        pushRecipe()
+        watchSystem()
+        Task {
+            #if targetEnvironment(simulator)
+            await self.startDemo()
+            #else
+            await self.startCamera()
+            #endif
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    private func startCamera() async {
+        guard await AVCaptureDevice.requestAccess(for: .video) else {
+            ui { self.phase = .denied }
+            return
+        }
+        let microphone = await AVCaptureDevice.requestAccess(for: .audio)
+        do {
+            let found = CameraHardware.lenses()
+            guard let first = found.first(where: { $0.label == "1×" }) ?? found.first else {
+                throw SimpleError("Zadní kamera nenalezena")
+            }
+            try await onSession {
+                try self.hardware.start(lens: first, microphone: microphone, audioDelegate: self,
+                                        audioQueue: self.writing)
+            }
+            let audio = try await onSession { () -> [String: Any]? in
+                self.hardware.hasAudio
+                    ? self.hardware.audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) : nil
+            }
+            let description = try await onSession { self.hardware.description }
+            try prepareProcessor()
+            let codecs = ClipCodec.allCases.filter { $0.isAvailable }
+            ui {
+                self.lenses = found
+                self.lens = first
+                self.audioSettings = audio
+                self.codecs = codecs.isEmpty ? [.hevc] : codecs
+                if !self.codecs.contains(self.settings.codec) { self.settings.codec = .hevc }
+                self.addToReport(Self.phoneInfo() + description
+                    + ["Kodeky: " + codecs.map { $0.rawValue }.joined(separator: ", ")])
+                self.calibrateIfNeeded()
+            }
+        } catch {
+            ui {
+                self.phase = .failed(error.localizedDescription)
+                self.addToReport(Self.phoneInfo() + ["CHYBA: \(error.localizedDescription)"])
+            }
+        }
+    }
+
+    private func prepareProcessor() throws {
+        guard let device = monitor.device else { throw SimpleError("Metal není k dispozici") }
+        let processor = try RawProcessor(device: device)
+        work.sync { self.processor = processor }
+    }
+
+    // MARK: Kalibrace
+
+    private func calibrateIfNeeded() {
+        if mode == nil {
+            calibrate()
+        } else {
+            phase = .ready
+            reconfigure()
+        }
+    }
+
+    /// Vyzkouší všechny způsoby snímání a vybere nejrychlejší.
+    func calibrate() {
+        guard !isRecording, !isSaving else { return }
+        phase = .calibrating("Měřím, co telefon zvládne…")
+        enqueue {
+            _ = await self.stopStream()
+            var lines = ["", "— VÝKON RAW (cíl 30 fps) —"]
+            var best: (mode: CaptureMode, fps: Double)?
+            for (index, mode) in CaptureMode.all.enumerated() {
+                self.ui { self.phase = .calibrating("Měřím snímání \(index + 1) z \(CaptureMode.all.count)…") }
+                do {
+                    let supported = try await self.onSession {
+                        try self.hardware.setAutoExposure(bias: 0)
+                        return try self.hardware.apply(mode: mode, rate: .f30)
+                    }
+                    guard supported else {
+                        lines.append("\(mode.name): iPhone nepodporuje")
+                        continue
+                    }
+                    await Self.pause(0.5)
+                    self.hardware.streamer.start(mode: mode, pixelFormat: self.hardware.rawFormat, onFrame: nil)
+                    await Self.pause(3)
+                    let stats = await self.drainStreamer()
+                    lines.append("\(mode.name): " + String(format: "%.1f RAW/s", stats.uniqueFPS))
+                    lines += stats.lines
+                    if stats.uniqueFPS > (best?.fps ?? 0) { best = (mode, stats.uniqueFPS) }
+                } catch {
+                    lines.append("\(mode.name): CHYBA \(error.localizedDescription)")
+                }
+            }
+            let result = best, text = lines
+            self.ui {
+                self.addToReport(text)
+                guard let result else {
+                    self.phase = .failed("Z kamery nepřišly žádné RAW snímky. Pošli diagnostiku z Nastavení.")
+                    return
+                }
+                self.mode = result.mode
+                self.measuredFPS = result.fps
+                UserDefaults.standard.set(result.mode.name, forKey: "captureMode")
+                UserDefaults.standard.set(result.fps, forKey: "measuredFPS")
+                self.phase = .ready
+                self.reconfigure()
+            }
+        }
+    }
+
+    /// Varování, když telefon nedá tolik RAW snímků, kolik je nastaveno.
+    var speedWarning: String? {
+        guard measuredFPS > 0, measuredFPS < settings.rate.value * 0.96 else { return nil }
+        return String(format: "Telefon dá jen %.0f RAW/s", measuredFPS)
+    }
+
+    // MARK: Změny nastavení
+
+    private func settingsChanged(from old: CameraSettings) {
+        settings.save()
+        pushRecipe()
+        if settings.frame != old.frame || settings.codec != old.codec || settings.rate != old.rate
+            || settings.megabits != old.megabits { refreshFreeSpace() }
+        guard phase == .ready, !isRecording else { return }
+        if settings.rate != old.rate {
+            reconfigure()
+        } else if settings.monitor != old.monitor {
+            reconfigure(onlyStream: true)
+        }
+    }
+
+    private func pushRecipe() {
+        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white)
+        work.async { self.recipe = next }
+        monitor.settings = settings
+    }
+
+    private func enqueue(_ action: @escaping () async -> Void) {
+        let previous = changes
+        changes = Task {
+            await previous?.value
+            await action()
+        }
+    }
+
+    /// Zastaví RAW, přenastaví kameru a zase spustí. Změny jdou po jedné za sebou.
+    private func reconfigure(to nextLens: Lens? = nil, onlyStream: Bool = false) {
+        #if targetEnvironment(simulator)
+        demo.duration = settings.rate.duration.seconds
+        return
+        #else
+        guard let mode else { return }
+        let rate = settings.rate
+        enqueue {
+            _ = await self.stopStream()
+            if !onlyStream {
+                do {
+                    let current = self.hardware.lens
+                    do {
+                        try await self.onSession {
+                            if let nextLens { try self.hardware.select(nextLens) }
+                        }
+                    } catch {
+                        if let current { try await self.onSession { try self.hardware.select(current) } }
+                        self.ui { self.lens = current }
+                        self.say(error.localizedDescription)
+                    }
+                    let supported = try await self.onSession { try self.hardware.apply(mode: mode, rate: rate) }
+                    if !supported { self.say("Režim \(mode.name) tu nejde. Spusť v Nastavení měření výkonu.") }
+                } catch {
+                    self.say(error.localizedDescription)
+                }
+            }
+            await MainActor.run {
+                if !onlyStream {
+                    self.applyExposure()
+                    self.applyWhite()
+                    self.applyFocus()
+                }
+                self.startStreamIfNeeded()
+            }
+        }
+        #endif
+    }
+
+    private func startStreamIfNeeded() {
+        guard phase == .ready, !streaming, let mode, isRecording || settings.monitor != .camera else { return }
+        streaming = true
+        hardware.streamer.start(
+            mode: mode, pixelFormat: hardware.rawFormat,
+            onFrame: { [weak self] frame in
+                guard let self else { return }
+                self.work.async { self.handle(frame) }
+            },
+            onFailure: { [weak self] text in
+                self?.ui {
+                    self?.streaming = false
+                    self?.say(text)
+                    self?.stopRecording()
+                }
+            })
+    }
+
+    private func stopStream() async -> StreamStats {
+        let stats = await drainStreamer()
+        await MainActor.run { self.streaming = false }
+        return stats
+    }
+
+    func select(_ next: Lens) {
+        guard phase == .ready, !isRecording, next != lens else { return }
+        lens = next
+        if case .manual = focus { focus = .auto }
+        reconfigure(to: next)
+    }
+
+    /// Pomůcky počítané z RAW nejdou zapnout nad běžným náhledem kamery.
+    func needsRawMonitor() {
+        if settings.monitor == .camera {
+            settings.monitor = .rec709
+            say("Náhled přepnut na Rec.709")
+        }
+    }
+
+    // MARK: Expozice, bílá, ostření
+
+    func setShutter(_ value: Shutter) {
+        shutter = value
+        if value == .auto { isoLocked = nil }
+        applyExposure()
+    }
+
+    func setISO(_ value: Float?) {
+        isoLocked = value
+        if value != nil, shutter == .auto { shutter = .angle(180) }
+        applyExposure()
+    }
+
+    func setBias(_ value: Float) {
+        bias = value
+        applyExposure()
+    }
+
+    private func applyExposure() {
+        exposureTouched = Date()
+        let bias = bias
+        guard let seconds = shutter.seconds(rate: settings.rate) else {
+            device { try self.hardware.setAutoExposure(bias: bias) }
+            return
+        }
+        let iso = isoLocked ?? (liveISO > 0 ? liveISO : 100)
+        device { try self.hardware.setManualExposure(seconds: seconds, iso: iso, bias: bias) }
+    }
+
+    /// Pevná závěrka a automatické ISO: iOS tohle samo neumí, proto se ISO dorovnává tady.
+    private func followLight() {
+        guard phase == .ready, isoLocked == nil, let camera = lens?.device,
+              let seconds = shutter.seconds(rate: settings.rate),
+              !(isRecording && settings.lockExposureOnRecord),
+              Date().timeIntervalSince(exposureTouched) > 0.35 else { return }
+        let error = camera.exposureTargetOffset // kladná = přeexponováno, korekce už je započítaná
+        guard abs(error) > 0.12 else { return }
+        let next = camera.iso * exp2(-error * 0.6)
+        guard next > camera.activeFormat.minISO || camera.iso > camera.activeFormat.minISO * 1.01 else { return }
+        exposureTouched = Date()
+        let bias = bias
+        device { try self.hardware.setManualExposure(seconds: seconds, iso: next, bias: bias) }
+    }
+
+    var isoRange: ClosedRange<Float> {
+        guard let format = lens?.device.activeFormat else { return 50...3200 }
+        return format.minISO...max(format.minISO + 1, format.maxISO)
+    }
+
+    func setWhite(_ value: WhiteBalance) {
+        white = value
+        applyWhite()
+        pushRecipe()
+    }
+
+    private func applyWhite() {
+        let white = white
+        device { try self.hardware.setWhite(white) }
+    }
+
+    func setFocus(_ value: Focus) {
+        focus = value
+        applyFocus()
+    }
+
+    private func applyFocus() {
+        let focus = focus
+        device { try self.hardware.setFocus(focus) }
+    }
+
+    /// `point` je v souřadnicích senzoru 0 až 1.
+    func focus(at point: CGPoint) {
+        guard phase == .ready else { return }
+        focus = .locked
+        let moveExposure = shutter == .auto && !(isRecording && settings.lockExposureOnRecord)
+        device { try self.hardware.focus(at: point, exposure: moveExposure) }
+    }
+
+    private func device(_ action: @escaping () throws -> Void) {
+        #if !targetEnvironment(simulator)
+        hardware.queue.async {
+            do { try action() } catch { self.say(error.localizedDescription) }
+        }
+        #endif
+    }
+
+    // MARK: Záznam
+
+    func toggleRecording() { isRecording ? stopRecording() : startRecording() }
+
+    func startRecording() {
+        guard phase == .ready, !isRecording, !isSaving else { return }
+        refreshFreeSpace()
+        if let freeMinutes, freeMinutes < 1 {
+            say("Málo místa v telefonu")
+            return
+        }
+        isRecording = true
+        frameCount = 0
+        missingFrames = 0
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        if settings.lockExposureOnRecord { device { try self.hardware.lockExposure() } }
+        if settings.lockWhiteOnRecord, white == .auto { device { try self.hardware.setWhite(.locked) } }
+        startStreamIfNeeded()
+
+        let next = Take(settings: settings, rotation: CGFloat(quarterTurns) * .pi / 2,
+                        audioSettings: settings.recordAudio ? audioSettings : nil)
+        work.async { self.take = next }
+        work.asyncAfter(deadline: .now() + 6) {
+            if self.take === next, next.start == nil { self.fail(next, SimpleError("Z kamery nechodí RAW snímky")) }
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        isSaving = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        // Dopsání souboru musí doběhnout, i když uživatel aplikaci zrovna zavře.
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Uložení klipu")
+        work.async {
+            guard let take = self.take else {
+                self.ui {
+                    self.isSaving = false
+                    UIApplication.shared.endBackgroundTask(background)
+                }
+                return
+            }
+            self.take = nil
+            take.group.notify(queue: self.writing) {
+                self.audioTarget = nil
+                guard let recorder = take.recorder else {
+                    self.finished(take, error: take.error ?? SimpleError("Nepřišel žádný RAW snímek"), background)
+                    return
+                }
+                recorder.finish { error in self.finished(take, error: error, background) }
+            }
+        }
+    }
+
+    private func finished(_ take: Take, error: Error?, _ background: UIBackgroundTaskIdentifier) {
+        Task {
+            let stats = await withCheckedContinuation { (done: CheckedContinuation<StreamStats, Never>) in
+                self.hardware.streamer.readStats { done.resume(returning: $0) }
+            }
+            let s = take.settings
+            var lines = ["", "— KLIP \(Self.stamp()) —",
+                         "\(s.profile.rawValue), \(s.codec.rawValue), \(s.frame.rawValue), \(s.rate.rawValue) fps"]
+            lines += take.notes
+            lines.append(String(format: "RAW: %.1f/s", stats.uniqueFPS))
+            lines += stats.lines
+            let gpu = take.gpuTimes.sorted()
+            if !gpu.isEmpty {
+                lines.append(String(format: "GPU na snímek: medián %.1f ms, nejhorší %.1f ms",
+                                    gpu[gpu.count / 2], gpu[gpu.count - 1]))
+            }
+            var text = "Záznam se nepovedl: \(error?.localizedDescription ?? "")"
+            if let recorder = take.recorder {
+                lines.append("Zapsáno \(recorder.written), zopakováno \(recorder.filled), "
+                    + "enkodér nestíhal \(recorder.rejected)x, zvukových bloků \(recorder.audioBuffers)")
+                if error == nil {
+                    lines += await LogTags.readBack(recorder.url)
+                    text = await self.store(recorder.url, to: s.destination)
+                    if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
+                    if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
+                } else if recorder.written < s.rate.base * 5 {
+                    try? FileManager.default.removeItem(at: recorder.url)
+                } else {
+                    text = "Klip se nedokončil, zachráněná část je v aplikaci"
+                }
+            }
+            if let error = error ?? take.error { lines.append("CHYBA: \(error.localizedDescription)") }
+            lines.append("Teplota telefonu: \(Self.thermalName(ProcessInfo.processInfo.thermalState))")
+            let final = lines, summary = text
+            self.ui {
+                self.isSaving = false
+                self.addToReport(final)
+                self.say(summary)
+                self.refreshClips()
+                self.refreshFreeSpace()
+                self.applyExposure()
+                if self.white == .auto { self.applyWhite() }
+                if self.settings.monitor == .camera { self.reconfigure(onlyStream: true) }
+                UIApplication.shared.endBackgroundTask(background)
+            }
+        }
+    }
+
+    /// Přesun do Fotek. Když nejde, klip zůstane v aplikaci.
+    private func store(_ url: URL, to destination: ClipDestination) async -> String {
+        guard destination == .photos else { return "Klip uložen" }
+        let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard access == .authorized || access == .limited else {
+            return "Fotky nejsou povolené, klip je v aplikaci"
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = true
+                PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
+            }
+            return "Klip uložen do Fotek"
+        } catch {
+            return "Do Fotek to nešlo, klip je v aplikaci"
+        }
+    }
+
+    func saveToPhotos(_ url: URL) {
+        Task {
+            let text = await store(url, to: .photos)
+            self.ui {
+                self.say(text)
+                self.refreshClips()
+            }
+        }
+    }
+
+    // MARK: Zpracování snímků (fronta work)
+
+    private func handle(_ frame: RawFrame) {
+        guard let processor else { return }
+        let time = frame.time.seconds
+        guard time > lastFrameTime + 0.004 else { return } // stejný snímek podruhé nebo pozdě
+        lastFrameTime = time
+
+        var info = RawMetadata.parse(frame.metadata)
+        if case .manual(let kelvin, let tint) = recipe.white,
+           let neutral = ColorScience.neutral(kelvin: kelvin, tint: tint, info: info) {
+            info.neutral = neutral
+        }
+
+        let take = take
+        var index = 0
+        if let take {
+            guard take.error == nil else { return }
+            guard take.recorder != nil else {
+                // První snímek jen založí soubor. Do klipu nejde.
+                do {
+                    try open(take, frame: frame, info: info)
+                    take.readyAt = now()
+                } catch {
+                    fail(take, error)
+                }
+                return
+            }
+            if take.start == nil {
+                guard frame.time > take.readyAt else { return } // zdržené snímky z doby přípravy
+                take.start = frame.time
+            }
+            let elapsed = (frame.time - (take.start ?? frame.time)).seconds
+            index = Int((elapsed / take.settings.rate.duration.seconds).rounded())
+            guard index > take.lastIndex else { return }
+        }
+
+        guard gpuSlots.wait(timeout: .now()) == .success else { return } // dopočítá se jako vynechaný
+        var output: CVPixelBuffer?
+        if let take {
+            output = take.recorder?.makeBuffer()
+            guard output != nil else {
+                gpuSlots.signal()
+                return
+            }
+            take.group.enter()
+        }
+        let profile = take?.settings.profile ?? recipe.profile
+        do {
+            try processor.render(raw: frame.pixels, info: info, profile: profile,
+                                 frame: take?.settings.frame ?? recipe.frame, output: output,
+                                 is420: take?.settings.codec.is420 ?? true) { result, milliseconds in
+                self.rendered(result, milliseconds, take: take, output: output, index: index)
+            }
+            if let take {
+                take.missing += index - take.lastIndex - 1
+                take.lastIndex = index
+            }
+        } catch {
+            gpuSlots.signal()
+            if let take {
+                take.group.leave()
+                fail(take, error)
+            } else {
+                say(error.localizedDescription)
+            }
+        }
+
+        recentTimes.append(time)
+        recentTimes.removeAll { $0 < time - 1.5 }
+    }
+
+    private func rendered(_ result: Result<MonitorFrame, Error>, _ milliseconds: Double, take: Take?,
+                          output: CVPixelBuffer?, index: Int) {
+        work.async {
+            if case .success(let frame) = result {
+                self.monitor.publish(frame)
+                self.publishLive(frame)
+            }
+            if let take {
+                if take.gpuTimes.count < 20000 { take.gpuTimes.append(milliseconds) }
+                if case .failure(let error) = result { self.fail(take, error) }
+            }
+            let start = take?.start
+            self.writing.async {
+                if let take, let output, let start, case .success = result {
+                    take.recorder?.append(output, index: index, start: start)
+                }
+                self.gpuSlots.signal()
+                take?.group.leave()
+            }
+        }
+    }
+
+    private func open(_ take: Take, frame: RawFrame, info: RawColorInfo) throws {
+        let s = take.settings
+        let rawWidth = CVPixelBufferGetWidth(frame.pixels), rawHeight = CVPixelBufferGetHeight(frame.pixels)
+        let (width, height) = s.frame.dimensions(rawWidth: rawWidth, rawHeight: rawHeight)
+        take.notes.append("RAW \(rawWidth)x\(rawHeight), výstup \(width)x\(height)")
+        if let range = RawProcessor.valueRange(frame.pixels) {
+            take.notes.append("Hodnoty v RAW: \(range.low) až \(range.high)")
+        }
+        if !info.missing.isEmpty {
+            take.notes.append("V metadatech chybí: " + info.missing.joined(separator: ", "))
+        }
+        if let white = ColorScience.solveWhite(info) {
+            take.notes.append(String(format: "Bílá scény: %.0f K", ColorScience.temperature(of: white.xy)))
+        } else {
+            take.notes.append("POZOR: barevná matice nejde spočítat")
+        }
+        let dng = RawMetadata.dngDictionary(frame.metadata)
+        for key in dng.keys.sorted() {
+            let value = dng[key].map { "\($0)" } ?? ""
+            let text = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            take.notes.append("  \(key) = \(text.prefix(220))")
+        }
+        let recorder = try ClipRecorder(
+            url: Self.folder.appendingPathComponent("RawLog_\(Self.stamp()).mov"), codec: s.codec,
+            target: s.profile, width: width, height: height, rate: s.rate, megabits: s.megabits,
+            rotation: take.rotation, audioSettings: take.audioSettings)
+        take.recorder = recorder
+        writing.async { self.audioTarget = recorder }
+    }
+
+    private func fail(_ take: Take, _ error: Error) {
+        guard take.error == nil else { return }
+        take.error = error
+        ui { self.stopRecording() }
+    }
+
+    private func now() -> CMTime {
+        CMClockGetTime(hardware.session.synchronizationClock ?? CMClockGetHostTimeClock())
+    }
+
+    /// Nejvýš desetkrát za sekundu pošle živé hodnoty do rozhraní.
+    private func publishLive(_ frame: MonitorFrame) {
+        let time = CACurrentMediaTime()
+        guard time - lastPublish > 0.1 else { return }
+        lastPublish = time
+        let fps: Double
+        if let a = recentTimes.first, let b = recentTimes.last, b > a {
+            fps = Double(recentTimes.count - 1) / (b - a)
+        } else {
+            fps = 0
+        }
+        let count = (take?.lastIndex ?? -1) + 1, missing = take?.missing ?? 0, recording = take != nil
+        ui {
+            self.liveFPS = fps
+            if self.settings.histogram { self.histogram = frame.histogram }
+            self.clipCode = ColorScience.encodeAppleLog(frame.clip)
+            if recording, self.isRecording {
+                self.frameCount = count
+                self.missingFrames = missing
+            }
+        }
+    }
+
+    // MARK: Pravidelné úkoly
+
+    private func tick() {
+        ticks += 1
+        if let camera = lens?.device {
+            liveISO = camera.iso
+            liveShutter = camera.exposureDuration.seconds
+            liveLens = camera.lensPosition
+        }
+        followLight()
+        writing.async {
+            let power = self.audioPower
+            self.ui { if self.audioLevel != power { self.audioLevel = power } }
+        }
+        let heat = ProcessInfo.processInfo.thermalState
+        if heat != thermal { thermal = heat }
+        if ticks % 25 == 0 {
+            refreshFreeSpace()
+            if isRecording, let freeMinutes, freeMinutes < 1 {
+                stopRecording()
+                say("Došlo místo, záznam ukončen")
+            }
+        }
+    }
+
+    private func watchSystem() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.stopRecording()
+        }
+        center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: .main) {
+            [weak self] note in
+            self?.stopRecording()
+            let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+            if reason != AVCaptureSession.InterruptionReason.videoDeviceNotAvailableInBackground.rawValue {
+                self?.say("Kamera nebo mikrofon jsou teď obsazené jinou aplikací")
+            }
+        }
+        center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.reconfigure()
+        }
+        center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: nil, queue: .main) {
+            [weak self] note in
+            guard let self else { return }
+            self.stopRecording()
+            self.addToReport(["Chyba kamery: \(note.userInfo?[AVCaptureSessionErrorKey] ?? "neznámá")"])
+            self.hardware.queue.async {
+                self.hardware.session.startRunning()
+                self.ui { self.reconfigure() }
+            }
+        }
+    }
+
+    private func refreshFreeSpace() {
+        let values = try? Self.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let free = values?.volumeAvailableCapacityForImportantUsage else { return }
+        let size = settings.frame.dimensions(rawWidth: rawSize.width, rawHeight: rawSize.height)
+        let rate = settings.codec.megabits(width: size.width, height: size.height, rate: settings.rate,
+                                           hevc: settings.megabits)
+        // Jeden gigabajt zůstane telefonu.
+        freeMinutes = max(0, Int((Double(free) - 1e9) * 8 / (rate * 1e6) / 60))
+    }
+
+    // MARK: Klipy, LUT a diagnostika
+
+    func refreshClips() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
+        clips = files.filter { $0.pathExtension == "mov" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    func delete(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        refreshClips()
+        refreshFreeSpace()
+    }
+
+    private static var lutFile: URL { folder.appendingPathComponent("nahled.cube") }
+
+    func importLUT(_ url: URL) {
+        let opened = url.startAccessingSecurityScopedResource()
+        defer { if opened { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            try monitor.setLUT(CubeLUT(text: text))
+            try text.write(to: Self.lutFile, atomically: true, encoding: .utf8)
+            lutName = url.deletingPathExtension().lastPathComponent
+            UserDefaults.standard.set(lutName, forKey: "lutName")
+            settings.monitor = .lut
+        } catch {
+            say("LUT nejde načíst: \(error.localizedDescription)")
+        }
+    }
+
+    private func loadLUT() {
+        guard let text = try? String(contentsOf: Self.lutFile, encoding: .utf8),
+              let lut = try? CubeLUT(text: text), (try? monitor.setLUT(lut)) != nil else {
+            if settings.monitor == .lut { settings.monitor = .rec709 }
+            return
+        }
+        lutName = UserDefaults.standard.string(forKey: "lutName") ?? "LUT"
+    }
+
+    var reportURL: URL { Self.folder.appendingPathComponent("RawLog-diagnostika.txt") }
+
+    private func addToReport(_ lines: [String]) {
+        report = Array((report + lines).suffix(600))
+        try? report.joined(separator: "\n").write(to: reportURL, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: Ukázka pro simulátor
+
+    #if targetEnvironment(simulator)
+    private func startDemo() async {
+        do {
+            try prepareProcessor()
+        } catch {
+            ui { self.phase = .failed(error.localizedDescription) }
+            return
+        }
+        let codecs = ClipCodec.allCases.filter { $0.isAvailable }
+        let metal = monitor.device?.name ?? "?"
+        ui {
+            self.codecs = codecs.isEmpty ? [.hevc] : codecs
+            self.addToReport(Self.phoneInfo() + ["SIMULÁTOR, GPU: \(metal)",
+                                                 "Kodeky: " + codecs.map { $0.rawValue }.joined(separator: ", ")])
+            self.phase = .ready
+            self.streaming = true
+            self.measuredFPS = 30
+            DemoScript.run(self)
+        }
+        demo.duration = settings.rate.duration.seconds
+        demo.start { frame in self.work.async { self.handle(frame) } }
+    }
+    #endif
+
+    // MARK: Pomůcky
+
+    func say(_ text: String) {
+        ui {
+            self.messageID += 1
+            let id = self.messageID
+            self.message = text
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                if self.messageID == id { self.message = nil }
+            }
+        }
+    }
+
+    private func ui(_ action: @escaping () -> Void) { DispatchQueue.main.async(execute: action) }
+
+    private func onSession<T>(_ action: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<T, Error>) in
+            hardware.queue.async { done.resume(with: Result { try action() }) }
+        }
+    }
+
+    private func drainStreamer() async -> StreamStats {
+        await withCheckedContinuation { (done: CheckedContinuation<StreamStats, Never>) in
+            hardware.streamer.stop { done.resume(returning: $0) }
+        }
+    }
+
+    private static func phoneInfo() -> [String] {
+        var system = utsname()
+        uname(&system)
+        let model = withUnsafeBytes(of: system.machine) { bytes in
+            String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        return ["RawLog, \(stamp())", "iPhone: \(model), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+    }
+
+    private static var folder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    private static func stamp() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return f.string(from: Date())
+    }
+
+    private static func pause(_ seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "v pořádku"
+        case .fair: return "zvýšená"
+        case .serious: return "vysoká"
+        case .critical: return "kritická"
+        @unknown default: return "neznámá"
+        }
+    }
+}
+
+extension CameraEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
+    // Běží na frontě `writing`.
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        audioPower = connection.audioChannels.map { $0.averagePowerLevel }.max() ?? -80
+        audioTarget?.appendAudio(sampleBuffer)
+    }
+}

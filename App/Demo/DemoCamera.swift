@@ -1,0 +1,146 @@
+#if targetEnvironment(simulator)
+import AVFoundation
+import UIKit
+import simd
+
+/// Simulátor nemá kameru. Tahle náhražka posílá uměle spočítaný RAW snímek,
+/// aby šel vyzkoušet celý řetězec od RAW po uložený soubor.
+final class DemoCamera {
+    /// Známá scéna: barvy zadané v lineárním Apple Gamut, aby šel výsledek zkontrolovat.
+    static let patches: [SIMD3<Double>] = [
+        SIMD3(0.18, 0.18, 0.18), SIMD3(0.90, 0.90, 0.90), SIMD3(0.02, 0.02, 0.02),
+        SIMD3(0.40, 0.12, 0.08), SIMD3(0.10, 0.30, 0.12), SIMD3(0.08, 0.12, 0.35),
+        SIMD3(0.45, 0.28, 0.20), SIMD3(0.50, 0.42, 0.08),
+    ]
+    static let colorMatrix: [Double] = [0.95, -0.35, -0.08, -0.45, 1.35, 0.12, -0.08, 0.22, 0.55]
+    static let baselineExposure = 1.0
+
+    var duration = 1.0 / 24
+    private let queue = DispatchQueue(label: "demo.camera")
+    private var buffer: CVPixelBuffer?
+    private var metadata: [String: Any] = [:]
+    private var onFrame: ((RawFrame) -> Void)?
+
+    func start(_ onFrame: @escaping (RawFrame) -> Void) {
+        queue.async {
+            self.onFrame = onFrame
+            self.makeScene()
+            self.next(at: .now())
+        }
+    }
+
+    private func next(at deadline: DispatchTime) {
+        queue.asyncAfter(deadline: deadline) {
+            if let buffer = self.buffer {
+                self.onFrame?(RawFrame(pixels: buffer, time: CMClockGetTime(CMClockGetHostTimeClock()),
+                                       metadata: self.metadata))
+            }
+            self.next(at: max(deadline + self.duration, .now()))
+        }
+    }
+
+    private func makeScene() {
+        let width = 4032, height = 3024
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_14Bayer_RGGB, attributes as CFDictionary, &created)
+        guard let pixels = created else { return }
+
+        let n = Self.colorMatrix
+        let camera = simd_double3x3(rows: [SIMD3(n[0], n[1], n[2]), SIMD3(n[3], n[4], n[5]), SIMD3(n[6], n[7], n[8])])
+        let white = camera * ColorScience.xyToXYZ(ColorScience.d65)
+        let neutral = white / white.y
+        // Scéna -> XYZ -> kamera, ve stejném měřítku, jaké aplikace při vyvolání odstraní.
+        let toCamera = simd_double3x3(diagonal: 1 / SIMD3(repeating: white.y)) * camera
+            * ColorScience.rgbToXYZ(.appleLog2)
+        let gain = exp2(-Self.baselineExposure)
+
+        CVPixelBufferLockBaseAddress(pixels, [])
+        let base = CVPixelBufferGetBaseAddress(pixels)!
+        let rowBytes = CVPixelBufferGetBytesPerRow(pixels)
+        DispatchQueue.concurrentPerform(iterations: height) { y in
+            let line = (base + y * rowBytes).assumingMemoryBound(to: UInt16.self)
+            for x in 0..<width {
+                let value = toCamera * Self.scene(Double(x) / Double(width), Double(y) / Double(height)) * gain
+                let channel = (x & 1 == 0 && y & 1 == 0) ? 0 : (x & 1 == 1 && y & 1 == 1) ? 2 : 1
+                line[x] = UInt16(min(max(value[channel] * 14335 + 2048, 0), 16383).rounded())
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+        buffer = pixels
+        metadata = ["{DNG}": [
+            "BlackLevel": [2048, 2048, 2048, 2048], "WhiteLevel": 16383,
+            "AsShotNeutral": [neutral.x, neutral.y, neutral.z],
+            "ColorMatrix1": n, "ColorMatrix2": n,
+            "CalibrationIlluminant1": 17, "CalibrationIlluminant2": 21,
+            "BaselineExposure": Self.baselineExposure,
+        ] as [String: Any]]
+    }
+
+    /// Nahoře obloha s přepáleným sluncem, uprostřed vzorník, dole stupnice šedé.
+    private static func scene(_ u: Double, _ v: Double) -> SIMD3<Double> {
+        if v > 0.42 && v < 0.62 && u > 0.1 && u < 0.9 {
+            let position = (u - 0.1) / 0.8 * Double(patches.count)
+            let inside = position - position.rounded(.down)
+            return inside > 0.06 && inside < 0.94 ? patches[Int(position)] : SIMD3(repeating: 0.05)
+        }
+        if v > 0.75 {
+            let stop = (u * 11).rounded(.down) - 7 // od -7 do +3 EV okolo střední šedé
+            return SIMD3(repeating: 0.18 * exp2(stop))
+        }
+        let sun = exp(-(pow((u - 0.72) * 4 / 3, 2) + pow(v - 0.18, 2)) / 0.004)
+        let sky = SIMD3(0.18, 0.30, 0.55) * (1.1 - v) + SIMD3(0.35, 0.22, 0.12) * v
+        let hill = 0.36 + 0.05 * sin(u * 9) + 0.02 * sin(u * 31)
+        let ground = SIMD3(0.06, 0.09, 0.04) * (1 + 0.5 * sin(u * 400) * sin(v * 300))
+        return v > hill ? ground : sky + SIMD3(repeating: 6 * sun)
+    }
+}
+
+/// Podle argumentu -demo připraví aplikaci na snímek obrazovky.
+enum DemoScript {
+    static var name: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let i = arguments.firstIndex(of: "-demo"), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    static func run(_ engine: CameraEngine) {
+        guard let name else { return }
+        var s = CameraSettings()
+        s.destination = .app
+        s.grid = true
+        s.guide = true
+        switch name {
+        case "tools":
+            s.falseColor = true
+            s.level = true
+            s.guide = false
+        case "log":
+            s.monitor = .log
+            s.zebra = true
+            s.guideAspect = .wide
+            s.guideDim = 1
+        case "uhd":
+            s.frame = .uhd
+            s.peaking = true
+            s.grid = false
+        case "record-appleLog":
+            s.profile = .appleLog
+            s.frame = .uhd
+        default: break
+        }
+        engine.settings = s
+        let landscape = !name.hasPrefix("portrait")
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+        }
+        if name.hasPrefix("record") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { engine.startRecording() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { engine.stopRecording() }
+        }
+    }
+}
+#endif

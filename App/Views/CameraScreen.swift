@@ -1,0 +1,395 @@
+import SwiftUI
+
+@main
+struct RawLogApp: App {
+    var body: some Scene {
+        WindowGroup {
+            CameraScreen()
+                .preferredColorScheme(.dark)
+                .tint(.accent)
+        }
+    }
+}
+
+extension Color {
+    static let accent = Color(red: 1, green: 0.74, blue: 0.25)
+    static let tile = Color(white: 0.13)
+}
+
+/// Která lišta je otevřená nad spodním okrajem obrazu.
+enum Panel: Equatable {
+    case shutter, iso, white, focus, guide, view
+}
+
+struct CameraScreen: View {
+    @StateObject private var engine = CameraEngine()
+    @State private var panel: Panel?
+    @State private var showSettings = false
+    @State private var showLibrary = false
+    @State private var focusPoint: CGPoint?
+    @State private var focusID = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width > geo.size.height
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
+            layout {
+                if wide { leftColumn } else { statusBar }
+                VStack(spacing: 6) {
+                    if wide { statusBar }
+                    picture
+                }
+                if wide { rightColumn } else { bottomControls }
+            }
+            .padding(wide ? .vertical : .horizontal, 8)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: .all)
+        .sheet(isPresented: $showSettings) { SettingsView(engine: engine) }
+        .sheet(isPresented: $showLibrary) { LibraryView(engine: engine) }
+        .onAppear {
+            engine.start()
+            #if targetEnvironment(simulator)
+            let name = DemoScript.name ?? ""
+            if name.hasSuffix("settings") { showSettings = true }
+            if name.hasSuffix("library") { showLibrary = true }
+            if name.hasSuffix("guide") { panel = .guide }
+            if name.hasSuffix("iso") { panel = .iso }
+            #endif
+        }
+    }
+
+    // MARK: Obraz
+
+    private var landscapeFrame: (width: Int, height: Int) {
+        engine.settings.frame.dimensions(rawWidth: engine.rawSize.width, rawHeight: engine.rawSize.height)
+    }
+
+    private var picture: some View {
+        GeometryReader { geo in
+            let size = landscapeFrame
+            let upright = geo.size.height > geo.size.width
+            let ratio = upright ? Double(size.height) / Double(size.width) : Double(size.width) / Double(size.height)
+            let width = min(geo.size.width, geo.size.height * ratio)
+            let height = width / ratio
+            let showsCamera = engine.settings.monitor == .camera && !engine.isRecording
+            let covered = Double(size.width * engine.settings.frame.scale) / Double(engine.rawSize.width)
+
+            ZStack {
+                PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered)
+                    .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
+                Group {
+                    if engine.settings.guide {
+                        GuideOverlay(aspect: engine.settings.guideAspect, dim: engine.settings.guideDim,
+                                     line: engine.settings.guideLine)
+                    }
+                    if engine.settings.grid || engine.settings.centerCross {
+                        GridOverlay(style: engine.settings.grid ? engine.settings.gridStyle : nil,
+                                    cross: engine.settings.centerCross)
+                    }
+                    if engine.settings.level { LevelOverlay() }
+                    if let focusPoint {
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(Color.accent, lineWidth: 1.5)
+                            .frame(width: 64, height: 64)
+                            .position(focusPoint)
+                    }
+                }
+                .allowsHitTesting(false)
+                if engine.isRecording {
+                    Rectangle().strokeBorder(Color.red, lineWidth: 2).allowsHitTesting(false)
+                }
+            }
+            .frame(width: width, height: height)
+            .overlay(alignment: .topLeading) { badges.padding(8) }
+            .overlay(alignment: .topTrailing) {
+                if engine.settings.histogram && !showsCamera {
+                    HistogramView(bins: engine.histogram, clipCode: engine.clipCode)
+                        .frame(width: 112, height: 52)
+                        .padding(8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            .overlay(alignment: .bottom) { openPanel }
+            .overlay { phaseCover }
+        }
+    }
+
+    private var badges: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if engine.settings.guide {
+                let frame = landscapeFrame
+                let upright = engine.quarterTurns % 2 == 1
+                let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
+                let cut = engine.settings.guideAspect.fit(width: w, height: h)
+                Badge("\(engine.settings.guideAspect.rawValue)  \(Int(cut.width)) × \(Int(cut.height))")
+            }
+            if engine.loupe { Badge("Lupa 3×", color: .accent) }
+            if engine.settings.falseColor { Badge("False color", color: .accent) }
+            if let warning = engine.speedWarning { Badge(warning, color: .orange) }
+            if engine.missingFrames > 0, engine.isRecording {
+                Badge("Vynechané snímky: \(engine.missingFrames)", color: .red)
+            }
+            if engine.thermal == .serious || engine.thermal == .critical {
+                Badge("Telefon se přehřívá", color: .red)
+            }
+            if let message = engine.message { Badge(message) }
+        }
+        .allowsHitTesting(false)
+        .animation(.default, value: engine.message)
+    }
+
+    private func tapFocus(_ point: CGPoint, width: Double, height: Double) {
+        guard engine.phase == .ready else { return }
+        let u = point.x / width, v = point.y / height
+        let turned: CGPoint
+        switch engine.quarterTurns {
+        case 1: turned = CGPoint(x: v, y: 1 - u)
+        case 2: turned = CGPoint(x: 1 - u, y: 1 - v)
+        case 3: turned = CGPoint(x: 1 - v, y: u)
+        default: turned = CGPoint(x: u, y: v)
+        }
+        let size = landscapeFrame, scale = engine.settings.frame.scale
+        let fx = Double(size.width * scale) / Double(engine.rawSize.width)
+        let fy = Double(size.height * scale) / Double(engine.rawSize.height)
+        engine.focus(at: CGPoint(x: 0.5 + (turned.x - 0.5) * fx, y: 0.5 + (turned.y - 0.5) * fy))
+        focusPoint = point
+        focusID += 1
+        let id = focusID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { if focusID == id { focusPoint = nil } }
+    }
+
+    @ViewBuilder private var phaseCover: some View {
+        switch engine.phase {
+        case .ready: EmptyView()
+        case .starting: cover("Spouštím kameru…", busy: true)
+        case .calibrating(let text): cover(text, detail: "Namiř na osvětlenou scénu. Dělá se to jen jednou.", busy: true)
+        case .denied:
+            cover("Aplikace nemá přístup ke kameře", action: AnyView(Button("Otevřít Nastavení") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }))
+        case .failed(let text):
+            cover(text, action: AnyView(ShareLink("Poslat diagnostiku", item: engine.reportURL)))
+        }
+    }
+
+    private func cover(_ title: String, detail: String? = nil, busy: Bool = false,
+                       action: AnyView? = nil) -> some View {
+        VStack(spacing: 12) {
+            if busy { ProgressView() }
+            Text(title).font(.headline)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+            action?.buttonStyle(.borderedProminent)
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 16))
+        .padding()
+    }
+
+    // MARK: Stavový řádek
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(engine.isRecording ? Color.red : Color(white: 0.35)).frame(width: 9, height: 9)
+                Text(timecode).font(.system(size: 17, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(engine.isRecording ? Color.red : Color.white)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            Button { showSettings = true } label: {
+                Text("\(engine.settings.rate.rawValue) · \(engine.settings.frame.rawValue) · \(codecText)")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(.white)
+            }
+            .disabled(engine.isRecording)
+            Spacer(minLength: 4)
+            if engine.settings.recordAudio { AudioMeter(level: engine.audioLevel) }
+            if let minutes = engine.freeMinutes {
+                Label(minutes >= 600 ? "\(minutes / 60) h" : "\(minutes) min", systemImage: "internaldrive")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(minutes < 5 ? Color.red : Color(white: 0.75))
+            }
+        }
+        .frame(height: 24)
+    }
+
+    private var codecText: String {
+        engine.settings.codec == .hevc ? "HEVC \(engine.settings.megabits)" : engine.settings.codec.rawValue
+    }
+
+    private var timecode: String {
+        let base = engine.settings.rate.base, count = engine.frameCount
+        let seconds = count / base
+        return String(format: "%02d:%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60, count % base)
+    }
+
+    // MARK: Ovládání
+
+    private var leftColumn: some View {
+        VStack(spacing: 8) {
+            parameterTiles
+            Spacer(minLength: 0)
+            lensPicker
+        }
+        .frame(width: 104)
+    }
+
+    private var rightColumn: some View {
+        VStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.fixed(48)), GridItem(.fixed(48))], spacing: 8) { toolButtons }
+            Spacer(minLength: 0)
+            recordButton
+            Spacer(minLength: 0)
+            HStack(spacing: 8) { libraryButton; settingsButton }
+        }
+        .frame(width: 104)
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) { parameterTiles }
+            HStack(spacing: 0) { toolButtons }
+            HStack {
+                libraryButton
+                Spacer()
+                recordButton
+                Spacer()
+                settingsButton
+            }
+            .overlay(alignment: .leading) { lensPicker.padding(.leading, 58) }
+        }
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder private var parameterTiles: some View {
+        let s = engine.liveShutter
+        ParameterTile(title: "Závěrka", value: engine.shutter == .auto ? "Auto" : angleText,
+                      detail: s > 0 ? "1/\(Int((1 / s).rounded()))" : " ", active: panel == .shutter) {
+            toggle(.shutter)
+        }
+        ParameterTile(title: "ISO", value: engine.liveISO > 0 ? "\(Int(engine.liveISO.rounded()))" : "–",
+                      detail: engine.isoLocked == nil ? "Auto" : "Ručně", active: panel == .iso) { toggle(.iso) }
+        ParameterTile(title: "Bílá", value: whiteText.0, detail: whiteText.1, active: panel == .white) {
+            toggle(.white)
+        }
+        ParameterTile(title: "Ostření", value: focusText, detail: String(format: "%.2f", engine.liveLens),
+                      active: panel == .focus) { toggle(.focus) }
+    }
+
+    private var angleText: String {
+        guard case .angle(let a) = engine.shutter else { return "Auto" }
+        return a == a.rounded() ? "\(Int(a))°" : String(format: "%.1f°", a)
+    }
+
+    private var whiteText: (String, String) {
+        switch engine.white {
+        case .auto: return ("Auto", "AWB")
+        case .locked: return ("Zámek", "AWB")
+        case .manual(let kelvin, let tint): return ("\(Int(kelvin)) K", tint == 0 ? "Ručně" : String(format: "%+.0f", tint))
+        }
+    }
+
+    private var focusText: String {
+        switch engine.focus {
+        case .auto: return "AF"
+        case .locked: return "Zámek"
+        case .manual: return "MF"
+        }
+    }
+
+    @ViewBuilder private var toolButtons: some View {
+        ToolButton("Mřížka", icon: "grid", on: engine.settings.grid) { engine.settings.grid.toggle() }
+        ToolButton("Výřez", icon: "rectangle.center.inset.filled", on: engine.settings.guide) {
+            engine.settings.guide.toggle()
+            panel = engine.settings.guide ? .guide : (panel == .guide ? nil : panel)
+        }
+        ToolButton("Vodováha", icon: "level", on: engine.settings.level) { engine.settings.level.toggle() }
+        ToolButton("Zebra", icon: "circle.lefthalf.striped.horizontal", on: engine.settings.zebra) {
+            engine.settings.zebra.toggle()
+            if engine.settings.zebra { engine.needsRawMonitor() }
+        }
+        ToolButton("Zvýraznění ostrosti", icon: "camera.metering.center.weighted", on: engine.settings.peaking) {
+            engine.settings.peaking.toggle()
+            if engine.settings.peaking { engine.needsRawMonitor() }
+        }
+        ToolButton("Lupa", icon: "plus.magnifyingglass", on: engine.loupe) {
+            engine.loupe.toggle()
+            if engine.loupe { engine.needsRawMonitor() }
+        }
+        ToolButton("Náhled", icon: "slider.horizontal.3", on: panel == .view) { toggle(.view) }
+    }
+
+    private func toggle(_ next: Panel) {
+        withAnimation(.easeOut(duration: 0.15)) { panel = panel == next ? nil : next }
+    }
+
+    private var lensPicker: some View {
+        HStack(spacing: 4) {
+            ForEach(engine.lenses) { lens in
+                Button(lens.label) { engine.select(lens) }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(lens == engine.lens ? Color.black : Color.white)
+                    .frame(width: 32, height: 32)
+                    .background(lens == engine.lens ? Color.accent : Color.tile, in: Circle())
+            }
+        }
+        .disabled(engine.isRecording || engine.isSaving)
+        .opacity(engine.isRecording ? 0.4 : 1)
+    }
+
+    private var recordButton: some View {
+        Button { engine.toggleRecording() } label: {
+            ZStack {
+                Circle().stroke(Color.white, lineWidth: 4).frame(width: 68, height: 68)
+                if engine.isSaving {
+                    ProgressView()
+                } else {
+                    RoundedRectangle(cornerRadius: engine.isRecording ? 6 : 28)
+                        .fill(Color.red)
+                        .frame(width: engine.isRecording ? 28 : 56, height: engine.isRecording ? 28 : 56)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: engine.isRecording)
+        }
+        .buttonStyle(.plain)
+        .disabled(engine.phase != .ready || engine.isSaving)
+        .accessibilityLabel(engine.isRecording ? "Zastavit záznam" : "Spustit záznam")
+    }
+
+    private var libraryButton: some View {
+        RoundButton("Klipy", icon: "film.stack") { showLibrary = true }.disabled(engine.isRecording)
+    }
+
+    private var settingsButton: some View {
+        RoundButton("Nastavení", icon: "gearshape") { showSettings = true }.disabled(engine.isRecording)
+    }
+
+    // MARK: Lišty
+
+    @ViewBuilder private var openPanel: some View {
+        if let panel {
+            Group {
+                switch panel {
+                case .shutter: ShutterPanel(engine: engine)
+                case .iso: ISOPanel(engine: engine)
+                case .white: WhitePanel(engine: engine)
+                case .focus: FocusPanel(engine: engine)
+                case .guide: GuidePanel(settings: $engine.settings)
+                case .view: ViewPanel(engine: engine)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: 480)
+            .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 12))
+            .padding(8)
+            .transition(.opacity)
+        }
+    }
+}

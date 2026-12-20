@@ -1,7 +1,7 @@
 import AVFoundation
 import VideoToolbox
 
-enum ClipCodec: String, CaseIterable, Identifiable {
+enum ClipCodec: String, CaseIterable, Identifiable, Codable {
     case hevc = "HEVC 10bit"
     case proResLT = "ProRes 422 LT"
     case proRes = "ProRes 422"
@@ -44,17 +44,29 @@ enum ClipCodec: String, CaseIterable, Identifiable {
         return status == noErr
     }
 
-    func settings(width: Int, height: Int, fps: Int) -> [String: Any] {
+    static let hevcRates = [100, 200, 300, 400]
+
+    /// Přibližný datový tok v Mb/s. ProRes podle tabulek Applu pro 3840x2160 a 30 fps.
+    func megabits(width: Int, height: Int, rate: FrameRate, hevc: Int) -> Double {
+        let load = Double(width * height) / Double(3840 * 2160) * rate.value / 30
+        switch self {
+        case .hevc: return Double(hevc)
+        case .proResLT: return 410 * load
+        case .proRes: return 589 * load
+        case .proResHQ: return 884 * load
+        }
+    }
+
+    func settings(width: Int, height: Int, rate: FrameRate, megabits: Int) -> [String: Any] {
         var result: [String: Any] = [
             AVVideoCodecKey: avCodec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         ]
         if self == .hevc {
-            let megabits = width * height > 9_000_000 ? 200 : width > 2000 ? 150 : 60
             result[AVVideoCompressionPropertiesKey] = [
                 AVVideoAverageBitRateKey: megabits * 1_000_000,
                 AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String,
-                AVVideoExpectedSourceFrameRateKey: fps,
-                AVVideoMaxKeyFrameIntervalKey: fps,
+                AVVideoExpectedSourceFrameRateKey: rate.base,
+                AVVideoMaxKeyFrameIntervalKey: rate.base,
                 AVVideoAllowFrameReorderingKey: false,
             ] as [String: Any]
         }
@@ -129,18 +141,20 @@ final class ClipRecorder {
     private let audio: AVAssetWriterInput?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let target: LogTarget
-    private let fps: Int32
+    private let frameDuration: CMTime
     private var start: CMTime?
     private var lastIndex = -1
     private var lastBuffer: CVPixelBuffer?
     private var waitingAudio: [CMSampleBuffer] = []
 
-    init(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, fps: Int,
-         rotation: CGFloat, audioSettings: [String: Any]?) throws {
+    init(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
+         megabits: Int, rotation: CGFloat, audioSettings: [String: Any]?) throws {
         self.url = url
         self.target = target
-        self.fps = Int32(fps)
+        frameDuration = rate.duration
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Když aplikace spadne nebo dojde baterie, zůstane klip čitelný až na posledních pár sekund.
+        writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
 
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: codec.pixelFormat,
@@ -159,7 +173,7 @@ final class ClipRecorder {
                 allocator: nil, imageBuffer: sample, formatDescriptionOut: &hint)
         }
 
-        let settings = codec.settings(width: width, height: height, fps: fps)
+        let settings = codec.settings(width: width, height: height, rate: rate, megabits: megabits)
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw SimpleError("\(codec.rawValue) v tomto rozlišení iPhone neumí")
         }
@@ -225,7 +239,7 @@ final class ClipRecorder {
             usleep(2000)
             waited += 1
         }
-        let time = start + CMTime(value: CMTimeValue(index), timescale: fps)
+        let time = start + CMTimeMultiply(frameDuration, multiplier: Int32(index))
         guard video.isReadyForMoreMediaData, adaptor.append(buffer, withPresentationTime: time) else {
             rejected += 1
             return false
@@ -252,7 +266,7 @@ final class ClipRecorder {
             completion(error)
             return
         }
-        writer.endSession(atSourceTime: start + CMTime(value: CMTimeValue(lastIndex + 1), timescale: fps))
+        writer.endSession(atSourceTime: start + CMTimeMultiply(frameDuration, multiplier: Int32(lastIndex + 1)))
         video.markAsFinished()
         audio?.markAsFinished()
         writer.finishWriting { [writer] in

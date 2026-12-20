@@ -1,0 +1,333 @@
+import SwiftUI
+
+// MARK: Stavební kousky
+
+struct Badge: View {
+    let text: String
+    let color: Color
+
+    init(_ text: String, color: Color = .white) {
+        self.text = text
+        self.color = color
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+struct ParameterTile: View {
+    let title: String
+    let value: String
+    let detail: String
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 1) {
+                Text(title).font(.system(size: 10)).foregroundStyle(Color(white: 0.65))
+                Text(value).font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(active ? Color.accent : Color.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(detail).font(.system(size: 10).monospacedDigit()).foregroundStyle(Color(white: 0.65))
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(active ? Color.accent : .clear, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(value), \(detail)")
+    }
+}
+
+struct ToolButton: View {
+    let name: String
+    let icon: String
+    let on: Bool
+    let action: () -> Void
+
+    init(_ name: String, icon: String, on: Bool, action: @escaping () -> Void) {
+        self.name = name
+        self.icon = icon
+        self.on = on
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(on ? Color.black : Color.white)
+                .frame(width: 44, height: 40)
+                .background(on ? Color.accent : Color.tile, in: RoundedRectangle(cornerRadius: 9))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+struct RoundButton: View {
+    let name: String
+    let icon: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ name: String, icon: String, action: @escaping () -> Void) {
+        self.name = name
+        self.icon = icon
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18))
+                .foregroundStyle(Color.white.opacity(enabled ? 1 : 0.35))
+                .frame(width: 46, height: 46)
+                .background(Color.tile, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+    }
+}
+
+struct AudioMeter: View {
+    let level: Float // dBFS
+
+    var body: some View {
+        let filled = Int(((level + 60) / 60 * 12).rounded())
+        HStack(spacing: 1.5) {
+            ForEach(0..<12, id: \.self) { i in
+                RoundedRectangle(cornerRadius: 0.5)
+                    .fill(i < filled ? (i > 10 ? Color.red : i > 8 ? Color.yellow : Color.green) : Color(white: 0.25))
+                    .frame(width: 3, height: 10)
+            }
+        }
+        .accessibilityLabel("Hlasitost mikrofonu")
+    }
+}
+
+/// Řada voleb, která se při nedostatku místa posouvá.
+struct Chips<Value: Hashable>: View {
+    let values: [Value]
+    let selected: Value?
+    let label: (Value) -> String
+    let action: (Value) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(values, id: \.self) { value in
+                    Button(label(value)) { action(value) }
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(value == selected ? Color.black : Color.white)
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 34)
+                        .background(value == selected ? Color.accent : Color.tile, in: Capsule())
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+struct LabeledSlider: View {
+    let title: String
+    let text: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).font(.system(size: 12)).foregroundStyle(Color(white: 0.7)).frame(width: 66, alignment: .leading)
+            if let step {
+                Slider(value: $value, in: range, step: step)
+            } else {
+                Slider(value: $value, in: range)
+            }
+            Text(text).font(.system(size: 13, weight: .semibold).monospacedDigit()).frame(width: 58, alignment: .trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: Lišty s ovládáním
+
+struct ShutterPanel: View {
+    @ObservedObject var engine: CameraEngine
+
+    private var selected: Double? {
+        if case .angle(let a) = engine.shutter { return a }
+        return 0
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Chips(values: [0] + Shutter.angles, selected: selected,
+                  label: { $0 == 0 ? "Auto" : $0 == $0.rounded() ? "\(Int($0))°" : String(format: "%.1f°", $0) },
+                  action: { engine.setShutter($0 == 0 ? .auto : .angle($0)) })
+            if engine.isoLocked == nil { BiasSlider(engine: engine) }
+        }
+    }
+}
+
+private struct BiasSlider: View {
+    @ObservedObject var engine: CameraEngine
+
+    var body: some View {
+        LabeledSlider(title: "Korekce", text: String(format: "%+.1f EV", engine.bias),
+                      value: Binding(get: { Double(engine.bias) }, set: { engine.setBias(Float($0)) }),
+                      range: -3...3, step: 0.25)
+    }
+}
+
+struct ISOPanel: View {
+    @ObservedObject var engine: CameraEngine
+
+    var body: some View {
+        let range = engine.isoRange
+        let current = engine.isoLocked ?? max(engine.liveISO, range.lowerBound)
+        VStack(spacing: 8) {
+            Chips(values: [true, false], selected: engine.isoLocked == nil, label: { $0 ? "Auto" : "Ručně" },
+                  action: { engine.setISO($0 ? nil : min(max(engine.liveISO, range.lowerBound), range.upperBound)) })
+            // Posuvník jde po clonách, ne po číslech.
+            LabeledSlider(title: "ISO", text: "\(Int(current.rounded()))",
+                          value: Binding(get: { log2(Double(min(max(current, range.lowerBound), range.upperBound))) },
+                                         set: { engine.setISO(Float(exp2($0))) }),
+                          range: log2(Double(range.lowerBound))...log2(Double(range.upperBound)))
+            if engine.isoLocked == nil { BiasSlider(engine: engine) }
+        }
+    }
+}
+
+struct WhitePanel: View {
+    @ObservedObject var engine: CameraEngine
+
+    private var kelvin: Double {
+        if case .manual(let k, _) = engine.white { return k }
+        return 5600
+    }
+    private var tint: Double {
+        if case .manual(_, let t) = engine.white { return t }
+        return 0
+    }
+    private var selected: Double? {
+        switch engine.white {
+        case .auto: return 0
+        case .locked: return 1
+        case .manual(let k, _): return k
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Chips(values: [0, 1, 3200, 4300, 5600, 6500], selected: selected,
+                  label: { $0 == 0 ? "Auto" : $0 == 1 ? "Zámek" : "\(Int($0)) K" },
+                  action: {
+                      engine.setWhite($0 == 0 ? .auto : $0 == 1 ? .locked : .manual(kelvin: $0, tint: tint))
+                  })
+            LabeledSlider(title: "Teplota", text: "\(Int(kelvin)) K",
+                          value: Binding(get: { kelvin }, set: { engine.setWhite(.manual(kelvin: $0, tint: tint)) }),
+                          range: 2500...10000, step: 50)
+            LabeledSlider(title: "Odstín", text: String(format: "%+.0f", tint),
+                          value: Binding(get: { tint }, set: { engine.setWhite(.manual(kelvin: kelvin, tint: $0)) }),
+                          range: -50...50, step: 1)
+        }
+    }
+}
+
+struct FocusPanel: View {
+    @ObservedObject var engine: CameraEngine
+
+    private var selected: Int {
+        switch engine.focus {
+        case .auto: return 0
+        case .locked: return 1
+        case .manual: return 2
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Chips(values: [0, 1, 2], selected: selected, label: { ["Průběžné AF", "Zámek", "Ručně"][$0] },
+                  action: { engine.setFocus($0 == 0 ? .auto : $0 == 1 ? .locked : .manual(engine.liveLens)) })
+            LabeledSlider(title: "Ostření", text: String(format: "%.2f", engine.liveLens),
+                          value: Binding(get: {
+                              if case .manual(let p) = engine.focus { return Double(p) }
+                              return Double(engine.liveLens)
+                          }, set: { engine.setFocus(.manual(Float($0))) }), range: 0...1)
+            Text("Vlevo blízko, vpravo nekonečno. Klepnutím do obrazu zaostříš na místo.")
+                .font(.system(size: 11)).foregroundStyle(Color(white: 0.65))
+        }
+    }
+}
+
+struct GuidePanel: View {
+    @Binding var settings: CameraSettings
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Chips(values: GuideAspect.allCases, selected: settings.guideAspect, label: { $0.rawValue },
+                  action: {
+                      settings.guideAspect = $0
+                      settings.guide = true
+                  })
+            LabeledSlider(title: "Ztmavení", text: "\(Int((settings.guideDim * 100).rounded())) %",
+                          value: $settings.guideDim, range: 0...1, step: 0.05)
+            HStack {
+                Toggle("Rámeček", isOn: $settings.guideLine).fixedSize()
+                Spacer()
+                Button("Černé pruhy") { settings.guideDim = 1 }.buttonStyle(.bordered)
+            }
+            .font(.system(size: 13))
+        }
+    }
+}
+
+struct ViewPanel: View {
+    @ObservedObject var engine: CameraEngine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Chips(values: MonitorMode.allCases.filter { $0 != .lut || engine.lutName != nil },
+                  selected: engine.settings.monitor, label: { $0.rawValue },
+                  action: {
+                      engine.settings.monitor = $0
+                      engine.settings.falseColor = false
+                  })
+            HStack(spacing: 16) {
+                Toggle("False color", isOn: Binding(get: { engine.settings.falseColor }, set: {
+                    engine.settings.falseColor = $0
+                    if $0 { engine.needsRawMonitor() }
+                }))
+                Toggle("Histogram", isOn: $engine.settings.histogram)
+                Toggle("Střed", isOn: $engine.settings.centerCross)
+            }
+            .toggleStyle(.button)
+            .font(.system(size: 13))
+            Chips(values: GridStyle.allCases, selected: engine.settings.grid ? engine.settings.gridStyle : nil,
+                  label: { $0.rawValue },
+                  action: {
+                      engine.settings.gridStyle = $0
+                      engine.settings.grid = true
+                  })
+            Chips(values: ZebraLevel.allCases, selected: engine.settings.zebra ? engine.settings.zebraLevel : nil,
+                  label: { "Zebra: \($0.rawValue)" },
+                  action: {
+                      engine.settings.zebraLevel = $0
+                      engine.settings.zebra = true
+                      engine.needsRawMonitor()
+                  })
+        }
+    }
+}

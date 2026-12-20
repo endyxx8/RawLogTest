@@ -7,33 +7,50 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # Sestavení pro telefon a zkouška v simulátoru na sobě nezávisí, běží proto vedle sebe.
+  ipa:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Nástroje
         run: |
-          xcodebuild -version
           command -v xcodegen || brew install xcodegen
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Test barevných výpočtů
         run: |
-          swiftc App/ColorScience.swift Tests/main.swift -o /tmp/colortest
+          swiftc App/Pipeline/ColorScience.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
       - name: Sestavení
         run: |
           xcodegen generate
-          xcodebuild -project RawLogTest.xcodeproj -scheme RawLogTest -configuration Release \
+          xcodebuild -project RawLog.xcodeproj -scheme RawLog -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: IPA
         run: |
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/RawLogTest.app Payload/
-          zip -qry RawLogTest.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/RawLog.app Payload/
+          zip -qry RawLog.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: RawLogTest
-          path: RawLogTest.ipa
+          name: RawLog
+          path: RawLog.ipa
           if-no-files-found: error
+
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Nástroje
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Sestavení a zkouška
+        run: bash Tests/simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Simulator
+          path: shots

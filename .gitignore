@@ -4,3 +4,5 @@ Payload/
 *.xcodeproj
 App/Info.plist
 .DS_Store
+IPA/
+shots/
