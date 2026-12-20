@@ -1,0 +1,26 @@
+name: RawLogTest
+options:
+  deploymentTarget:
+    iOS: "17.2"
+targets:
+  RawLogTest:
+    type: application
+    platform: iOS
+    sources: [App]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: RawLogTest
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: Kamera je potřeba pro měření a natáčení.
+        NSMicrophoneUsageDescription: Mikrofon nahrává zvuk ke klipu.
+        NSPhotoLibraryAddUsageDescription: Aby šel klip uložit do Fotek.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.rawlogtest
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: App/Support/BridgingHeader.h
+        TARGETED_DEVICE_FAMILY: "1"

@@ -1,0 +1,39 @@
+name: Sestavit IPA
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nástroje
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Test barevných výpočtů
+        run: |
+          swiftc App/ColorScience.swift Tests/main.swift -o /tmp/colortest
+          /tmp/colortest
+      - name: Sestavení
+        run: |
+          xcodegen generate
+          xcodebuild -project RawLogTest.xcodeproj -scheme RawLogTest -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/RawLogTest.app Payload/
+          zip -qry RawLogTest.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RawLogTest
+          path: RawLogTest.ipa
+          if-no-files-found: error
