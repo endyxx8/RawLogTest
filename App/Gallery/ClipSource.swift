@@ -1,0 +1,157 @@
+import AVFoundation
+
+/// V jakých barvách se hotový klip ukazuje a exportuje.
+enum GalleryLook: String, CaseIterable, Identifiable {
+    case rec709 = "Rec.709"
+    case lut = "LUT"
+    case log = "Log"
+
+    var id: String { rawValue }
+
+    /// Číslo režimu v Gallery.metal.
+    var code: UInt32 {
+        switch self {
+        case .log: return 0
+        case .rec709: return 1
+        case .lut: return 2
+        }
+    }
+
+    static func available(lut: Bool) -> [GalleryLook] { lut ? [.rec709, .lut, .log] : [.rec709, .log] }
+}
+
+/// LUT, který už je v aplikaci nahraný pro náhled kamery.
+enum GalleryLUT {
+    /// Stejná cesta jako `lutFile` v CameraEngine.
+    private static var file: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("nahled.cube")
+    }
+
+    /// Velký LUT se čte znatelnou dobu, proto mimo hlavní vlákno.
+    static func load() async throws -> CubeLUT {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+            throw SimpleError("V aplikaci není nahraný žádný LUT")
+        }
+        return try CubeLUT(text: text)
+    }
+}
+
+/// Vlastnosti klipu potřebné k správnému zobrazení.
+struct ClipSource {
+    let url: URL
+    let profile: LogTarget
+    /// Rozměr uloženého snímku, ještě před otočením.
+    let width: Int
+    let height: Int
+    /// Kolikrát se má snímek otočit o 90° po směru hodin.
+    let quarterTurns: Int
+    let is420: Bool
+    let fps: Double
+    let duration: Double
+
+    var uprightWidth: Int { quarterTurns % 2 == 1 ? height : width }
+    var uprightHeight: Int { quarterTurns % 2 == 1 ? width : height }
+
+    /// Pixely přesně tak, jak jsou v souboru. Bez povolení širokého gamutu by je systém
+    /// potichu převedl do Rec. 709, což by u logu znamenalo špatné barvy.
+    var pixelSettings: [String: any Sendable] {
+        let format = is420 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                           : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+        return [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(format),
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
+            AVVideoAllowWideColorKey: true,
+        ]
+    }
+
+    static func load(_ url: URL) async throws -> ClipSource {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first,
+              let format = try await track.load(.formatDescriptions).first else {
+            throw SimpleError("V souboru není obraz")
+        }
+        let transform = try await track.load(.preferredTransform)
+        let rate = try await track.load(.nominalFrameRate)
+        let duration = try await asset.load(.duration)
+        let size = CMVideoFormatDescriptionGetDimensions(format)
+        return ClipSource(
+            url: url, profile: profile(format, name: url.lastPathComponent),
+            width: Int(size.width), height: Int(size.height), quarterTurns: turns(transform),
+            is420: CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC,
+            fps: rate > 0 ? Double(rate) : 24, duration: max(duration.seconds, 0))
+    }
+
+    static func turns(_ transform: CGAffineTransform) -> Int {
+        let angle = atan2(Double(transform.b), Double(transform.a))
+        let quarters = Int((angle / (Double.pi / 2)).rounded())
+        return ((quarters % 4) + 4) % 4
+    }
+
+    /// Značka v souboru, když chybí, tak název, nakonec Apple Log 2.
+    private static func profile(_ format: CMFormatDescription, name: String) -> LogTarget {
+        let curve = CMFormatDescriptionGetExtension(
+            format, extensionKey: kCVImageBufferLogTransferFunctionKey) as? String ?? ""
+        if curve == kCVImageBufferLogTransferFunction_AppleLog as String { return .appleLog }
+        if #available(iOS 26.0, *), curve == kCVImageBufferLogTransferFunction_AppleLog2 as String {
+            return .appleLog2
+        }
+        if name.contains("_AppleLog2") { return .appleLog2 }
+        if name.contains("_AppleLog") { return .appleLog }
+        return .appleLog2
+    }
+
+    /// Jeden snímek v původních pixelech, pro náhled exportu.
+    func still(at seconds: Double) async throws -> CVPixelBuffer {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw SimpleError("V souboru není obraz")
+        }
+        // Na úplném konci už žádný snímek nezačíná.
+        let time = min(max(seconds, 0), max(duration - 2 / fps, 0))
+        let reader = try AVAssetReader(asset: asset)
+        let output = try ClipSource.readerOutput(track, settings: pixelSettings)
+        guard reader.canAdd(output) else { throw SimpleError("Klip nejde přečíst") }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: time, preferredTimescale: 60000),
+                                       duration: .positiveInfinity)
+        guard reader.startReading() else { throw reader.error ?? SimpleError("Klip nejde přečíst") }
+        defer { reader.cancelReading() }
+        while let sample = output.copyNextSampleBuffer() {
+            if let image = CMSampleBufferGetImageBuffer(sample) {
+                try ClipSource.checkColors(image)
+                return image
+            }
+        }
+        throw reader.error ?? SimpleError("Klip nejde přečíst")
+    }
+
+    /// Nepodporované nastavení hlásí AVFoundation výjimkou, která by aplikaci shodila.
+    static func readerOutput(_ track: AVAssetTrack, settings: [String: any Sendable]?) throws -> AVAssetReaderTrackOutput {
+        var output: AVAssetReaderTrackOutput!
+        try ObjCTry.run { output = AVAssetReaderTrackOutput(track: track, outputSettings: settings) }
+        return output
+    }
+
+    /// Pojistka: kdyby systém pixely přece jen převedl, změnil by i značku matice.
+    static func checkColors(_ buffer: CVPixelBuffer) throws {
+        let matrix = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        guard let matrix else { return }
+        guard matrix == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String else {
+            throw SimpleError("Systém změnil barvy klipu (matice \(matrix))")
+        }
+    }
+
+    /// Co systém o dodaném snímku tvrdí, pro kontrolu v logu.
+    static func describe(_ buffer: CVPixelBuffer) -> String {
+        func tag(_ key: CFString) -> String { CVBufferCopyAttachment(buffer, key, nil) as? String ?? "-" }
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        var letters = ""
+        for shift: UInt32 in [24, 16, 8, 0] {
+            letters.unicodeScalars.append(UnicodeScalar(UInt8((format >> shift) & 255)))
+        }
+        return "format \(letters), matice \(tag(kCVImageBufferYCbCrMatrixKey)), "
+            + "primarni \(tag(kCVImageBufferColorPrimariesKey)), prenos \(tag(kCVImageBufferTransferFunctionKey)), "
+            + "log \(tag(kCVImageBufferLogTransferFunctionKey))"
+    }
+}

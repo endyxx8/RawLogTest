@@ -1,0 +1,331 @@
+import Photos
+import SwiftUI
+
+/// Stav jednoho exportu.
+@MainActor
+final class ExportModel: ObservableObject {
+    enum Phase: Equatable {
+        case setup
+        case running(Double)
+        case done(URL)
+    }
+
+    enum Saving { case idle, running, done }
+
+    @Published private(set) var phase = Phase.setup
+    @Published private(set) var saving = Saving.idle
+    @Published private(set) var clip: ClipSource?
+    @Published private(set) var canvas: GalleryCanvas?
+    @Published var problem: String?
+
+    private var task: Task<Void, Never>?
+    private var leftScreen = false
+
+    func open(_ url: URL, hasLUT: Bool, time: Double?) async {
+        guard clip == nil else { return }
+        do {
+            let clip = try await ClipSource.load(url)
+            self.clip = clip
+            var lut: CubeLUT?
+            if hasLUT { lut = try? await GalleryLUT.load() }
+            let renderer = try GalleryRenderer(lut: lut)
+            let canvas = GalleryCanvas(renderer: renderer, clip: clip)
+            canvas.image = try await clip.still(at: time ?? clip.duration / 2)
+            self.canvas = canvas
+        } catch {
+            problem = "Klip nejde otevřít: \(error.localizedDescription)"
+        }
+    }
+
+    func start(_ url: URL, options: ExportOptions) {
+        guard phase == .setup else { return }
+        phase = .running(0)
+        saving = .idle
+        leftScreen = false
+        let model = self
+        task = Task {
+            do {
+                let result = try await VideoExporter.export(url, options: options, progress: { share in
+                    Task { @MainActor in model.report(share) }
+                })
+                model.phase = .done(result)
+            } catch {
+                model.phase = .setup
+                if !Task.isCancelled { model.failed(error) }
+            }
+        }
+    }
+
+    private func failed(_ error: Error) {
+        problem = leftScreen
+            ? "Export se přerušil, protože aplikace nebyla na displeji. Spusť ho znovu a nech ji otevřenou."
+            : "Export se nepovedl: \(error.localizedDescription)"
+    }
+
+    private func report(_ share: Double) {
+        if case .running(let old) = phase, share > old { phase = .running(share) }
+    }
+
+    func cancel() { task?.cancel() }
+
+    /// V pozadí iOS nedovolí počítat na GPU, export tam skončí chybou.
+    func wentToBackground() {
+        if case .running = phase { leftScreen = true }
+    }
+
+    /// Zahodí hotový soubor a vrátí se k nastavení.
+    func reset() {
+        guard case .done(let file) = phase, saving != .running else { return }
+        ExportFolder.remove(file)
+        phase = .setup
+    }
+
+    func saveToPhotos() {
+        guard case .done(let file) = phase, saving == .idle else { return }
+        saving = .running
+        Task {
+            let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard access == .authorized || access == .limited else {
+                saving = .idle
+                problem = "Přístup k Fotkám není povolený. Povol ho v Nastavení iPhonu."
+                return
+            }
+            do {
+                try await ExportPhotos.add(file)
+                saving = .done
+            } catch {
+                saving = .idle
+                problem = "Do Fotek to nešlo: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+/// Mimo hlavní vlákno schválně: Fotky volají blok změn na svém vlastním.
+private enum ExportPhotos {
+    static func add(_ file: URL) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = false
+            options.originalFilename = file.lastPathComponent
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: file, options: options)
+        }
+    }
+}
+
+struct ExportSheet: View {
+    let url: URL
+    let hasLUT: Bool
+    /// Z kterého místa klipu je náhled, nil = z poloviny.
+    let time: Double?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @StateObject private var model = ExportModel()
+    @State private var look: GalleryLook
+    @State private var shape = 0
+    @State private var position = 0.5
+    @State private var longSide = 0
+
+    /// První je celý obraz.
+    private static let shapes: [GuideAspect?] = [nil, .scope, .flat, .wide, .square, .social, .vertical]
+
+    init(url: URL, hasLUT: Bool, look: GalleryLook = .rec709, time: Double? = nil) {
+        self.url = url
+        self.hasLUT = hasLUT
+        self.time = time
+        _look = State(initialValue: look)
+    }
+
+    private var options: ExportOptions {
+        ExportOptions(look: look, aspect: Self.shapes[shape], position: position,
+                      longSide: longSide == 0 ? nil : longSide)
+    }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                let wide = geo.size.width > geo.size.height
+                let layout = wide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 14))
+                layout {
+                    preview
+                        .frame(maxWidth: wide ? geo.size.width * 0.5 : .infinity,
+                               maxHeight: wide ? .infinity : geo.size.height * 0.42)
+                    ScrollView { controls.padding(.bottom) }
+                }
+                .padding(.horizontal)
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("Exportovat video")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Zavřít") {
+                        model.reset()
+                        dismiss()
+                    }
+                    .disabled(isBusy)
+                }
+            }
+            .alert("Export videa", isPresented: Binding(
+                get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
+                Button("OK") {}
+            } message: {
+                Text(model.problem ?? "")
+            }
+        }
+        // Přejetím dolů by se omylem zahodil běžící nebo ještě neuložený export.
+        .interactiveDismissDisabled(model.phase != .setup)
+        .task { await model.open(url, hasLUT: hasLUT, time: time) }
+        .onChange(of: scene) { _, phase in
+            if phase == .background { model.wentToBackground() }
+            if phase == .active { model.canvas?.refresh() }
+        }
+    }
+
+    private var isBusy: Bool {
+        if case .running = model.phase { return true }
+        return model.saving == .running
+    }
+
+    private var preview: some View {
+        ZStack {
+            Color.black
+            if let canvas = model.canvas {
+                GallerySurface(canvas: canvas, look: look, crop: ExportFrame(clip: canvas.clip, options: options).crop)
+            } else if model.problem == nil {
+                ProgressView()
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Náhled exportu")
+    }
+
+    @ViewBuilder private var controls: some View {
+        if let clip = model.clip {
+            let frame = ExportFrame(clip: clip, options: options)
+            switch model.phase {
+            case .setup: setup(clip, frame)
+            case .running(let share): running(share, frame)
+            case .done(let file): finished(file, frame)
+            }
+        }
+    }
+
+    // MARK: Nastavení
+
+    private func setup(_ clip: ClipSource, _ frame: ExportFrame) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            group("Vzhled") {
+                Chips(values: GalleryLook.available(lut: hasLUT), selected: look,
+                      label: { $0.rawValue }, action: { look = $0 })
+                Text(lookNote).font(.caption).foregroundStyle(.secondary)
+            }
+            group("Výřez") {
+                Chips(values: Array(Self.shapes.indices), selected: shape,
+                      label: { Self.shapes[$0]?.rawValue ?? "Celý obraz" }, action: { shape = $0 })
+                if frame.axis != .none {
+                    LabeledSlider(title: frame.axis == .horizontal ? "Vodorovně" : "Svisle",
+                                  text: "\(Int((position * 100).rounded())) %", value: $position, range: 0...1)
+                }
+            }
+            group("Rozlišení") {
+                sizeChips(Self.sizes(frame))
+                Text(summary(clip, frame)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            mainButton("Exportovat") { model.start(url, options: options) }
+        }
+    }
+
+    private func sizeChips(_ sizes: [Int]) -> some View {
+        Chips(values: sizes, selected: sizes.contains(longSide) ? longSide : 0,
+              label: { $0 == 0 ? "Původní" : "\($0)" }, action: { longSide = $0 })
+    }
+
+    private var lookNote: String {
+        switch look {
+        case .rec709: return "Hotové barvy jako v náhledu kamery, video jde rovnou sdílet."
+        case .lut: return "Barvy podle LUT, který je nahraný v nastavení."
+        case .log: return "Šedý obraz pro další úpravy, se značkou logu jako originál."
+        }
+    }
+
+    /// Nabízí jen velikosti menší než výřez, zvětšování by kvalitu nepřidalo.
+    private static func sizes(_ frame: ExportFrame) -> [Int] {
+        let long = max(frame.cropWidth, frame.cropHeight)
+        return [0] + [3840, 1920].filter { $0 < long }
+    }
+
+    private func summary(_ clip: ClipSource, _ frame: ExportFrame) -> String {
+        let bytes = VideoExporter.estimatedBytes(clip: clip, frame: frame, look: look)
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "\(frame.width) × \(frame.height) · HEVC 10bit · asi \(size)"
+    }
+
+    // MARK: Průběh a výsledek
+
+    private func running(_ share: Double, _ frame: ExportFrame) -> some View {
+        VStack(spacing: 14) {
+            HStack {
+                Text("Exportuje se \(frame.width) × \(frame.height)")
+                Spacer()
+                Text("\(Int(share * 100)) %")
+            }
+            .font(.subheadline.monospacedDigit())
+            ProgressView(value: share).accessibilityLabel("Průběh exportu")
+            Text("Nech aplikaci otevřenou, v pozadí se export zastaví.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Zrušit") { model.cancel() }.buttonStyle(.bordered)
+        }
+        .padding(.top, 8)
+    }
+
+    private func finished(_ file: URL, _ frame: ExportFrame) -> some View {
+        VStack(spacing: 14) {
+            Label("Hotovo · \(frame.width) × \(frame.height) · \(Self.fileSize(file))",
+                  systemImage: "checkmark.circle.fill")
+                .font(.subheadline.monospacedDigit()).foregroundStyle(.green)
+            switch model.saving {
+            case .idle:
+                mainButton("Uložit do Fotek") { model.saveToPhotos() }
+            case .running:
+                ProgressView("Ukládá se do Fotek").frame(minHeight: 48)
+            case .done:
+                Label("Ve Fotkách", systemImage: "checkmark").foregroundStyle(.green).frame(minHeight: 48)
+            }
+            ShareLink(item: file) {
+                Label("Sdílet", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.bordered)
+            Button("Změnit nastavení") { model.reset() }
+                .font(.footnote)
+                .disabled(model.saving == .running)
+            Text("Po zavření se tenhle export z aplikace smaže. Původní klip zůstane.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding(.top, 8)
+    }
+
+    private static func fileSize(_ file: URL) -> String {
+        let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    private func mainButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.black)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color.accent, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            content()
+        }
+    }
+}

@@ -181,31 +181,33 @@ struct ClipDetails {
     }
 }
 
-/// Co je v hotovém klipu, jedním řádkem pro galerii. Čte se ze souboru, ne z nastavení.
-enum ClipInfo {
-    static func line(_ asset: AVAsset) async -> String? {
+/// Co je v hotovém klipu, pro galerii. Čte se ze souboru, ne z nastavení.
+struct ClipInfo {
+    let curve: String
+    let codec: String
+    let size: String
+
+    static func read(_ asset: AVAsset) async -> ClipInfo? {
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let format = try? await track.load(.formatDescriptions).first else { return nil }
-        let curve = CMFormatDescriptionGetExtension(
+        let tag = CMFormatDescriptionGetExtension(
             format, extensionKey: kCVImageBufferLogTransferFunctionKey) as? String ?? ""
-        var parts: [String] = []
-        if curve == kCVImageBufferLogTransferFunction_AppleLog as String {
-            parts.append("Apple Log")
-        } else if #available(iOS 26.0, *), curve == kCVImageBufferLogTransferFunction_AppleLog2 as String {
-            parts.append("Apple Log 2")
-        } else {
-            parts.append("Log bez značky")
+        var curve = "Log bez značky"
+        if tag == kCVImageBufferLogTransferFunction_AppleLog as String {
+            curve = "Apple Log"
+        } else if #available(iOS 26.0, *), tag == kCVImageBufferLogTransferFunction_AppleLog2 as String {
+            curve = "Apple Log 2"
         }
+        let codec: String
         switch CMFormatDescriptionGetMediaSubType(format) {
-        case kCMVideoCodecType_HEVC: parts.append("HEVC 10bit")
-        case kCMVideoCodecType_AppleProRes422LT: parts.append("ProRes LT")
-        case kCMVideoCodecType_AppleProRes422: parts.append("ProRes 422")
-        case kCMVideoCodecType_AppleProRes422HQ: parts.append("ProRes HQ")
-        default: break
+        case kCMVideoCodecType_HEVC: codec = "HEVC 10bit"
+        case kCMVideoCodecType_AppleProRes422LT: codec = "ProRes LT"
+        case kCMVideoCodecType_AppleProRes422: codec = "ProRes 422"
+        case kCMVideoCodecType_AppleProRes422HQ: codec = "ProRes HQ"
+        default: codec = "Video"
         }
         let size = CMVideoFormatDescriptionGetDimensions(format)
-        parts.append("\(size.width) × \(size.height)")
-        return parts.joined(separator: " · ")
+        return ClipInfo(curve: curve, codec: codec, size: "\(size.width) × \(size.height)")
     }
 }
 

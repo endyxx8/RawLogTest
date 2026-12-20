@@ -1,0 +1,256 @@
+import CoreVideo
+import Metal
+import MetalKit
+import SwiftUI
+import simd
+
+/// Musí odpovídat struktuře v Gallery.metal.
+private struct GalleryParams {
+    var row0 = SIMD4<Float>()
+    var row1 = SIMD4<Float>()
+    var row2 = SIMD4<Float>()
+    var crop = SIMD4<Float>()
+    var target = SIMD4<Float>()
+    var options = SIMD4<UInt32>()
+}
+
+/// Převádí uložené snímky na obraz ve zvoleném vzhledu. Nic mezi souborem a výsledkem nepočítá
+/// systém, takže barvy odpovídají živému náhledu. Jedna instance patří jednomu vláknu.
+final class GalleryRenderer {
+    let device: MTLDevice
+    private let commands: MTLCommandQueue
+    private let render: MTLComputePipelineState
+    private let pack: MTLComputePipelineState
+    private let display: MTLRenderPipelineState
+    private let cache: CVMetalTextureCache
+    private var lut: MTLTexture
+    private var working: MTLTexture?
+
+    init(lut cube: CubeLUT?) throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else {
+            throw SimpleError("Metal není k dispozici")
+        }
+        func kernel(_ name: String) throws -> MTLComputePipelineState {
+            guard let function = library.makeFunction(name: name) else { throw SimpleError("Chybí shader \(name)") }
+            return try device.makeComputePipelineState(function: function)
+        }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "galleryVertex")
+        d.fragmentFunction = library.makeFunction(name: "galleryFragment")
+        d.colorAttachments[0].pixelFormat = .bgra8Unorm
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+        guard let cache else { throw SimpleError("Nejde vytvořit Metal texture cache") }
+        self.device = device
+        self.commands = commands
+        self.cache = cache
+        self.render = try kernel("galleryRender")
+        self.pack = try kernel("galleryPack")
+        self.display = try device.makeRenderPipelineState(descriptor: d)
+        // Shader chce nějaký LUT vždycky, i když se zrovna nepoužije.
+        let neutral = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"
+        let chosen = try cube ?? CubeLUT(text: neutral)
+        self.lut = try Self.makeLUT(chosen, device: device)
+    }
+
+    /// Nakreslí snímek doprostřed displeje s černými okraji. `crop` je ve vzpřímených pixelech klipu.
+    @MainActor
+    func draw(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, crop: CGRect, in view: MTKView) -> Bool {
+        let screen = view.drawableSize
+        guard screen.width >= 1, screen.height >= 1, crop.width >= 1, crop.height >= 1 else { return false }
+        var keep: [CVMetalTexture] = []
+        guard let planes = wrapPlanes(image, usage: .shaderRead, keep: &keep),
+              let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+              let buffer = commands.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+
+        let scale = min(screen.width / crop.width, screen.height / crop.height)
+        let width = crop.width * scale, height = crop.height * scale
+        encoder.setViewport(MTLViewport(originX: Double((screen.width - width) / 2),
+                                        originY: Double((screen.height - height) / 2),
+                                        width: Double(width), height: Double(height), znear: 0, zfar: 1))
+        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        encoder.setRenderPipelineState(display)
+        encoder.setFragmentTexture(planes.luma, index: 0)
+        encoder.setFragmentTexture(planes.chroma, index: 1)
+        encoder.setFragmentTexture(lut, index: 2)
+        encoder.setFragmentBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+        let held = keep
+        buffer.addCompletedHandler { _ in withExtendedLifetime((held, image)) {} }
+        buffer.present(drawable)
+        buffer.commit()
+        return true
+    }
+
+    /// Vyrobí jeden snímek exportu a počká, až ho GPU dopočítá. Velikost určuje `output`.
+    func export(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, crop: CGRect,
+                into output: CVPixelBuffer) throws {
+        let width = CVPixelBufferGetWidth(output), height = CVPixelBufferGetHeight(output)
+        var keep: [CVMetalTexture] = []
+        guard let source = wrapPlanes(image, usage: .shaderRead, keep: &keep),
+              let target = wrapPlanes(output, usage: .shaderWrite, keep: &keep) else {
+            throw SimpleError("GPU nemůže číst snímky klipu")
+        }
+        let rgb = try workingTexture(width, height)
+        guard let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
+            throw SimpleError("Nejde připravit práci pro GPU")
+        }
+        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
+        encoder.setComputePipelineState(render)
+        encoder.setTexture(source.luma, index: 0)
+        encoder.setTexture(source.chroma, index: 1)
+        encoder.setTexture(lut, index: 2)
+        encoder.setTexture(rgb, index: 3)
+        dispatch(encoder, render, width, height)
+
+        encoder.setComputePipelineState(pack)
+        encoder.setTexture(rgb, index: 0)
+        encoder.setTexture(target.luma, index: 1)
+        encoder.setTexture(target.chroma, index: 2)
+        dispatch(encoder, pack, target.chroma.width, target.chroma.height)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        withExtendedLifetime(keep) {}
+        if let error = buffer.error { throw error }
+    }
+
+    private static func params(clip: ClipSource, look: GalleryLook, crop: CGRect,
+                               width: Double, height: Double) -> GalleryParams {
+        var p = GalleryParams()
+        let rows = ColorScience.toRec709(clip.profile).transpose
+        func row(_ v: SIMD3<Double>) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), 0) }
+        p.row0 = row(rows.columns.0)
+        p.row1 = row(rows.columns.1)
+        p.row2 = row(rows.columns.2)
+        p.crop = SIMD4(Float(crop.minX), Float(crop.minY), Float(crop.width), Float(crop.height))
+        // Log zůstává v matici Rec. 2020 jako originál, hotový obraz má Rec. 709.
+        let kr: Float = look == .log ? 0.2627 : 0.2126
+        let kb: Float = look == .log ? 0.0593 : 0.0722
+        p.target = SIMD4(Float(width), Float(height), kr, kb)
+        p.options = SIMD4(look.code, UInt32(clip.quarterTurns), clip.is420 ? 1 : 0, 0)
+        return p
+    }
+
+    // MARK: Paměť GPU
+
+    private static func makeLUT(_ cube: CubeLUT, device: MTLDevice) throws -> MTLTexture {
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .rgba16Float
+        d.width = cube.size
+        d.height = cube.size
+        d.depth = cube.size
+        d.usage = .shaderRead
+        d.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: d) else { throw SimpleError("Málo paměti GPU") }
+        let half = cube.values.map { Float16($0) }
+        texture.replace(region: MTLRegionMake3D(0, 0, 0, cube.size, cube.size, cube.size), mipmapLevel: 0, slice: 0,
+                        withBytes: half, bytesPerRow: cube.size * 8, bytesPerImage: cube.size * cube.size * 8)
+        return texture
+    }
+
+    private func workingTexture(_ width: Int, _ height: Int) throws -> MTLTexture {
+        if let working, working.width == width, working.height == height { return working }
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Unorm, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: d) else { throw SimpleError("Málo paměti GPU") }
+        working = texture
+        return texture
+    }
+
+    private func dispatch(_ encoder: MTLComputeCommandEncoder, _ state: MTLComputePipelineState,
+                          _ width: Int, _ height: Int) {
+        let w = state.threadExecutionWidth
+        let group = MTLSize(width: w, height: state.maxTotalThreadsPerThreadgroup / w, depth: 1)
+        let count = MTLSize(width: (width + group.width - 1) / group.width,
+                            height: (height + group.height - 1) / group.height, depth: 1)
+        encoder.dispatchThreadgroups(count, threadsPerThreadgroup: group)
+    }
+
+    private func wrapPlanes(_ buffer: CVPixelBuffer, usage: MTLTextureUsage,
+                            keep: inout [CVMetalTexture]) -> (luma: MTLTexture, chroma: MTLTexture)? {
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        guard format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                || format == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+              let luma = wrap(buffer, plane: 0, format: .r16Unorm, usage: usage, keep: &keep),
+              let chroma = wrap(buffer, plane: 1, format: .rg16Unorm, usage: usage, keep: &keep) else { return nil }
+        return (luma, chroma)
+    }
+
+    private func wrap(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat, usage: MTLTextureUsage,
+                      keep: inout [CVMetalTexture]) -> MTLTexture? {
+        let attributes = [kCVMetalTextureUsage: usage.rawValue] as CFDictionary
+        var texture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            nil, cache, buffer, attributes, format, CVPixelBufferGetWidthOfPlane(buffer, plane),
+            CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &texture)
+        guard status == kCVReturnSuccess, let texture, let result = CVMetalTextureGetTexture(texture) else {
+            return nil
+        }
+        keep.append(texture)
+        return result
+    }
+}
+
+// MARK: Plátno na displeji
+
+/// Drží poslední snímek a kreslí ho, jen když se něco změní. Vzhled jde proto přepnout i při pauze.
+@MainActor
+final class GalleryCanvas: NSObject {
+    let renderer: GalleryRenderer
+    let clip: ClipSource
+    var look = GalleryLook.rec709 { didSet { if look != oldValue { changed = true } } }
+    /// Výřez ve vzpřímených pixelech klipu, nil = celý obraz.
+    var crop: CGRect? { didSet { if crop != oldValue { changed = true } } }
+    var image: CVPixelBuffer? { didSet { changed = true } }
+    /// Přehrávač tudy dodává nové snímky, nil znamená beze změny.
+    var pull: (@MainActor () -> CVPixelBuffer?)?
+    private var changed = true
+
+    init(renderer: GalleryRenderer, clip: ClipSource) {
+        self.renderer = renderer
+        self.clip = clip
+        super.init()
+    }
+
+    func refresh() { changed = true }
+}
+
+extension GalleryCanvas: MTKViewDelegate {
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { changed = true }
+
+    func draw(in view: MTKView) {
+        if let fresh = pull?() { image = fresh }
+        guard changed, let image else { return }
+        let whole = CGRect(x: 0, y: 0, width: clip.uprightWidth, height: clip.uprightHeight)
+        if renderer.draw(image, clip: clip, look: look, crop: crop ?? whole, in: view) { changed = false }
+    }
+}
+
+struct GallerySurface: UIViewRepresentable {
+    let canvas: GalleryCanvas
+    let look: GalleryLook
+    var crop: CGRect?
+
+    func makeUIView(context: Context) -> MTKView {
+        // Stejné nastavení jako živý náhled, aby i displej ukázal stejné barvy.
+        let view = MTKView(frame: .zero, device: canvas.renderer.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.preferredFramesPerSecond = 60
+        view.delegate = canvas
+        return view
+    }
+
+    func updateUIView(_ view: MTKView, context: Context) {
+        canvas.look = look
+        canvas.crop = crop
+    }
+}
