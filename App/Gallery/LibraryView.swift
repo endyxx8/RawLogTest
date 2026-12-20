@@ -7,6 +7,13 @@ struct LibraryView: View {
     @State private var playing: PlayableClip?
     @State private var exporting: PlayableClip?
     @State private var deleting: URL?
+    @State private var describing: PlayableClip?
+    @State private var onlyGood = false
+    @ObservedObject var notes = ClipNotes.shared
+
+    private var shown: [URL] {
+        onlyGood ? engine.clips.filter { notes[$0.lastPathComponent].rating == .good } : engine.clips
+    }
 
     var body: some View {
         NavigationStack {
@@ -19,18 +26,29 @@ struct LibraryView: View {
                              ? "Klipy se ukládají rovnou do Fotek."
                              : "Natočené klipy se objeví tady. Odsud je uložíš do Fotek.")
                     }
+                } else if shown.isEmpty {
+                    ContentUnavailableView("Žádný klip nemá hvězdičku", systemImage: "star")
                 } else {
-                    List(engine.clips, id: \.self) { url in
+                    List(shown, id: \.self) { url in
                         HStack(spacing: 4) {
-                            Button { playing = PlayableClip(url: url) } label: { ClipRow(url: url) }
+                            Button { playing = PlayableClip(url: url) } label: {
+                                ClipRow(url: url, note: notes[url.lastPathComponent])
+                            }
                                 .buttonStyle(.plain)
+                            StarButton(name: url.lastPathComponent)
                             SaveButton(engine: engine, url: url)
                         }
                             .swipeActions {
                                 Button("Smazat", role: .destructive) { deleting = url }
                                 ShareLink(item: url).tint(.blue)
                             }
+                            .swipeActions(edge: .leading) {
+                                Button("Poznámka") { describing = PlayableClip(url: url) }.tint(.orange)
+                            }
                             .contextMenu {
+                                Button("Hodnocení a poznámka", systemImage: "square.and.pencil") {
+                                    describing = PlayableClip(url: url)
+                                }
                                 Button("Exportovat video", systemImage: "film") {
                                     exporting = PlayableClip(url: url)
                                 }
@@ -45,6 +63,11 @@ struct LibraryView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if !engine.clips.isEmpty || !notes.all.isEmpty {
+                    ClipListBar(onlyGood: $onlyGood, clips: engine.clips)
+                }
+            }
             .navigationTitle("Klipy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -55,6 +78,7 @@ struct LibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button("Hotovo") { dismiss() } }
             }
             .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
+            .sheet(item: $describing) { ClipNoteSheet(name: $0.url.lastPathComponent) }
             .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil,
                                                                 look: .last(lut: engine.lutName != nil)) }
             .onAppear {
@@ -125,6 +149,7 @@ private struct PlayableClip: Identifiable {
 
 private struct ClipRow: View {
     let url: URL
+    let note: ClipNote
     @State private var image: UIImage?
     @State private var detail = ""
     @State private var curve = " "
@@ -133,9 +158,8 @@ private struct ClipRow: View {
     /// Z názvu RawLog_2026-12-20_01-34-07_AppleLog2 udělá 20. 12. 01:34:07.
     private var title: String {
         let name = url.deletingPathExtension().lastPathComponent
-        let p = name.split(whereSeparator: { "_-".contains($0) }).map(String.init)
-        guard p.count >= 7, let month = Int(p[2]), let day = Int(p[3]) else { return name }
-        return "\(day). \(month). \(p[4]):\(p[5]):\(p[6])"
+        guard let p = ClipName.time(name), p.count == 6, let month = Int(p[1]), let day = Int(p[2]) else { return name }
+        return "\(day). \(month). \(p[3]):\(p[4]):\(p[5])"
     }
 
     var body: some View {
@@ -148,10 +172,15 @@ private struct ClipRow: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                if let slate = note.slateText {
+                    Text(slate).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                }
                 // Údaje o záznamu se raději zalomí, než aby se uřízly.
                 Text(curve).font(.caption.weight(.semibold)).foregroundStyle(Color.accent)
                 Text(format).font(.caption).fixedSize(horizontal: false, vertical: true)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
+                if note.rating == .bad { Text("Špatný záběr").font(.caption).foregroundStyle(.red) }
+                if let words = note.note { Text(words).font(.caption).italic().lineLimit(2) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

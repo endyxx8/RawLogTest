@@ -181,7 +181,8 @@ enum DemoScript {
         try? files.removeItem(at: folder)
         try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         let clips = ((try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "mov" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .filter { $0.pathExtension == "mov" }
+            .sorted { ClipName.sortKey($0.lastPathComponent) < ClipName.sortKey($1.lastPathComponent) }
 
         var jobs: [(String, Int, ExportOptions)] = []
         jobs.append(("full709", 0, ExportOptions(look: .rec709, aspect: nil, position: 0.5, longSide: 1920)))
