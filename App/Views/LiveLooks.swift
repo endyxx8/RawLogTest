@@ -51,6 +51,7 @@ struct LiveLooks: View {
             Chips(values: groups, selected: shown, label: { $0.title }, action: { group = $0 })
             Chips(values: shown.looks(lut: false, favorites: favorites).map { $0.title }, selected: settings.look,
                   label: { $0 }, action: { pick($0) })
+                .id(shown) // nová skupina začíná od začátku, ne tam, kde skončila minulá
             LabeledSlider(title: "Síla", text: "\(Int((settings.lookStrength * 100).rounded())) %",
                           value: Binding(get: { settings.lookStrength }, set: {
                               settings.lookStrength = $0

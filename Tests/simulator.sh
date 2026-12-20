@@ -77,7 +77,7 @@ cp "$DATA/Documents/RawLog-diagnostika.txt" shots/crash/ || true
 cp "$NEWEST" shots/crash/zachraneny.mov || true
 grep -A3 "ZÁCHRANA" shots/crash/RawLog-diagnostika.txt || true
 
-for name in landscape-player portrait-player landscape-exportsheet portrait-exportsheet; do
+for name in landscape-ghost portrait-ghost landscape-player portrait-player landscape-exportsheet portrait-exportsheet; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true

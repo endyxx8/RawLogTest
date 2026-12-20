@@ -1,7 +1,8 @@
 import XCTest
 
-/// Klapka: zapnout, změnit scénu a zkontrolovat, co ukazuje obraz.
+/// Klapka, výběr vzhledu při natáčení a mikrofon.
 final class SlateTests: XCTestCase {
+    /// Zapnout, změnit scénu a zkontrolovat, co ukazuje obraz.
     func testSlate() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -32,6 +33,8 @@ final class SlateTests: XCTestCase {
         field.typeText(XCUIKeyboardKey.delete.rawValue + "12A")
         app.alerts.buttons["Uložit"].tap()
         XCTAssertTrue(app.buttons["Scéna 12A"].waitForExistence(timeout: 3), "scéna se nezměnila")
+        sleep(1) // klávesnice zajede
+        photo("klapka")
         close.tap()
         let changed = slate("Scéna 12A · záběr 1 · pokus 1")
         XCTAssertTrue(changed.waitForExistence(timeout: 3), "nová scéna má začít prvním pokusem")
@@ -42,5 +45,48 @@ final class SlateTests: XCTestCase {
         app.buttons["Bez klapky"].tap()
         close.tap()
         XCTAssertTrue(slate("vypnuto").waitForExistence(timeout: 3), "klapka nejde vypnout")
+    }
+
+    /// Vzhled živého náhledu: skupina, film, pomůcky a zpátky.
+    func testLiveLook() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "portrait-look"]
+        app.launch()
+
+        let film = app.buttons["Kmotr"]
+        XCTAssertTrue(film.waitForExistence(timeout: 40), "výběr vzhledu není vidět")
+        app.buttons["Moderní filmy"].tap()
+        let other = app.buttons["Matrix"]
+        XCTAssertTrue(other.waitForExistence(timeout: 3), "skupina se nepřepnula")
+        other.tap()
+        sleep(2) // spočítá se tabulka
+        photo("vzhled-nahled")
+        app.buttons["Pomůcky"].tap()
+        XCTAssertTrue(app.buttons["Histogram"].waitForExistence(timeout: 3), "pomůcky se neukázaly")
+        app.buttons["Vzhled"].tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 3), "výběr vzhledu se nevrátil")
+    }
+
+    func testMicrophone() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "portrait"]
+        app.launch()
+
+        let settings = app.buttons["Nastavení"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 40))
+        sleep(2)
+        settings.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mikrofon'")).firstMatch
+        XCTAssertTrue(app.navigationBars["Nastavení"].waitForExistence(timeout: 5))
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Mikrofon"].waitForExistence(timeout: 5), "mikrofon se neotevřel")
+        photo("mikrofon")
+    }
+
+    private func photo(_ name: String) {
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-\(name).png"))
     }
 }

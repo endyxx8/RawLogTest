@@ -79,6 +79,10 @@ struct CameraScreen: View {
             if name.hasSuffix("iso") { panel = .iso }
             if name.hasSuffix("presets") { panel = .presets }
             if name.hasSuffix("look") { panel = .view }
+            if name.hasSuffix("ghost") {
+                ghost.on = true
+                panel = .ghost
+            }
             if name.hasSuffix("clean") { clean = true }
             if name.hasSuffix("greycard") { panel = .white }
             if name.hasSuffix("focus") {

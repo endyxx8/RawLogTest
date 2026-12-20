@@ -450,12 +450,7 @@ struct GuidePanel: View {
 struct ViewPanel: View {
     @ObservedObject var engine: CameraEngine
     /// Výběr vzhledu nahradí ostatní pomůcky, naležato by se vedle sebe nevešly.
-    @State private var choosingLook: Bool
-
-    init(engine: CameraEngine) {
-        self.engine = engine
-        _choosingLook = State(initialValue: engine.settings.monitor == .film)
-    }
+    @State private var showsAids = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -464,10 +459,10 @@ struct ViewPanel: View {
                   action: {
                       engine.settings.monitor = $0
                       engine.settings.falseColor = false
-                      choosingLook = $0 == .film
+                      showsAids = false
                   })
-            if choosingLook, engine.settings.monitor == .film {
-                LiveLooks(settings: $engine.settings) { choosingLook = false }
+            if engine.settings.monitor == .film, !showsAids {
+                LiveLooks(settings: $engine.settings) { showsAids = true }
             } else {
                 aids
             }
