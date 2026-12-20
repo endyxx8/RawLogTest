@@ -80,7 +80,7 @@ struct LibraryView: View {
             .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
             .sheet(item: $describing) { ClipNoteSheet(name: $0.url.lastPathComponent) }
             .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil,
-                                                                look: .last(lut: engine.lutName != nil)) }
+                                                                look: .last(for: $0.url, lut: engine.lutName != nil)) }
             .onAppear {
                 // Dokud není otevřený přehrávač ani export, jde zbytky po minulých exportech bezpečně smazat.
                 if playing == nil, exporting == nil { ExportFolder.clean() }

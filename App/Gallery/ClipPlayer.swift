@@ -128,7 +128,7 @@ struct ClipPlayer: View {
     init(engine: CameraEngine, url: URL) {
         self.engine = engine
         self.url = url
-        _look = State(initialValue: .last(lut: engine.lutName != nil))
+        _look = State(initialValue: .last(for: url, lut: engine.lutName != nil))
     }
 
     private var hasLUT: Bool { engine.lutName != nil }
@@ -171,7 +171,11 @@ struct ClipPlayer: View {
             if phase == .active { playback.canvas?.refresh() }
         }
         .onDisappear { playback.pause() }
-        .onChange(of: look) { _, now in lastLook = now.title }
+        .onChange(of: look) { _, now in
+            lastLook = now.title
+            // Klip si svůj vzhled pamatuje, ukáže se i v seznamu pro DaVinci.
+            ClipNotes.shared[url.lastPathComponent].look = now.filmLook?.name
+        }
         .task(id: announced) {
             guard announced != nil else { return }
             try? await Task.sleep(nanoseconds: 1_200_000_000)

@@ -215,6 +215,7 @@ struct CameraSettings: Codable, Equatable {
     var zebraLevel = ZebraLevel.clip
     var peaking = false
     var falseColor = false
+    /// Je vidět graf? Který, to říká `scope`.
     var histogram = true
 
     // Úpravy obrazu. Nastavení uložené starší verzí je nemá, proto jsou nepovinné.
@@ -250,6 +251,31 @@ struct CameraSettings: Codable, Equatable {
     var slate: Slate {
         get { slateChoice ?? Slate() }
         set { slateChoice = newValue }
+    }
+
+    /// Který graf se ukazuje, nil = žádný. Vypnutím se vybraný druh nezapomene.
+    private var scopeChoice: ScopeKind?
+    var scope: ScopeKind? {
+        get { histogram ? (scopeChoice ?? ScopeKind.histogram) : nil }
+        set {
+            histogram = newValue != nil
+            // Beze změny se nic nezapíše, jinak by předvolba nepoznala, že je právě použitá.
+            if let newValue, newValue != (scopeChoice ?? ScopeKind.histogram) { scopeChoice = newValue }
+        }
+    }
+
+    // Mikrofon. Nil = vstup vybírá iOS.
+    var mic: MicChoice?
+    private var micBluetoothChoice: Bool?
+    private var micGainChoice: [String: Float]?
+    var micBluetooth: Bool {
+        get { micBluetoothChoice ?? false }
+        set { micBluetoothChoice = newValue }
+    }
+    /// Hlasitost nahrávání podle uid mikrofonu.
+    var micGains: [String: Float] {
+        get { micGainChoice ?? [:] }
+        set { micGainChoice = newValue }
     }
 
     init() {}

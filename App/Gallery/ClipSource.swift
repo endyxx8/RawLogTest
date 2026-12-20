@@ -46,6 +46,16 @@ enum GalleryLook: Hashable, Identifiable {
         titled(UserDefaults.standard.string(forKey: "galleryLook") ?? "", lut: lut) ?? .rec709
     }
 
+    /// Vzhled uložený u klipu, jinak naposledy vybraný.
+    static func last(for url: URL, lut: Bool) -> GalleryLook {
+        #if targetEnvironment(simulator)
+        // Zkoušky si vzhled určují samy.
+        if ProcessInfo.processInfo.arguments.contains("-galleryLook") { return last(lut: lut) }
+        #endif
+        if let name = ClipNotes.shared[url.lastPathComponent].look, let film = FilmLook.named(name) { return .film(film) }
+        return last(lut: lut)
+    }
+
     static func titled(_ title: String, lut: Bool) -> GalleryLook? { everything(lut: lut).first { $0.title == title } }
 }
 

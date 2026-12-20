@@ -19,7 +19,7 @@ jobs:
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Test barevných výpočtů
         run: |
-          swiftc -O App/Pipeline/ColorScience.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
+          swiftc -O App/Pipeline/ColorScience.swift App/Pipeline/Scopes.swift App/Pipeline/GreyCard.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
             Tests/FilmLookReference.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
       - name: Sestavení

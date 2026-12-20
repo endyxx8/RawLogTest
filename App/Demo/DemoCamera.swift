@@ -16,6 +16,8 @@ final class DemoCamera {
     static let baselineExposure = 1.0
     static let saturation = 0.86
     static let noise = SIMD2<Double>(0.0006, 0.000002)
+    /// Uprostřed leží šedá karta v teplejším světle. Po změření má být neutrální.
+    private static let greyCard = DemoScript.name?.hasSuffix("greycard") ?? false
 
     var duration = 1.0 / 24
     private let queue = DispatchQueue(label: "demo.camera")
@@ -99,6 +101,7 @@ final class DemoCamera {
 
     /// Nahoře obloha s přepáleným sluncem, uprostřed vzorník, dole stupnice šedé.
     private static func scene(_ u: Double, _ v: Double) -> SIMD3<Double> {
+        if greyCard, abs(u - 0.5) < 0.15, abs(v - 0.5) < 0.15 { return SIMD3(0.21, 0.18, 0.13) }
         if v > 0.42 && v < 0.62 && u > 0.1 && u < 0.9 {
             let position = (u - 0.1) / 0.8 * Double(patches.count)
             let inside = position - position.rounded(.down)
@@ -156,6 +159,19 @@ enum DemoScript {
             s.frame = .uhd
             s.peaking = true
             s.grid = false
+        case "landscape-waveform", "portrait-waveform":
+            s.scope = .waveform
+            s.guide = false
+        case "landscape-parade":
+            s.scope = .parade
+            s.guide = false
+        case "landscape-vectorscope":
+            s.scope = .vectorscope
+            s.guide = false
+        case "landscape-greycard":
+            s.guide = false
+            s.grid = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { engine.useGreyCard() }
         case "record-appleLog":
             s.profile = .appleLog
             s.frame = .uhd

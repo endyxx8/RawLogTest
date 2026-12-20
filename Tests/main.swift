@@ -62,5 +62,67 @@ for (name, second, input, output) in filmLookReference {
 check("každý vzhled má kontrolu a jiný název", Set(filmLookReference.map { $0.0 }).count == FilmLook.all.count
       && Set(FilmLook.all.map(\.name)).count == FilmLook.all.count)
 
+// Šedá karta: z barvy, jakou kamera vidí, musí vyjít teplota a odstín, které ji zneutralizují
+var cardInfo = RawColorInfo()
+cardInfo.colorMatrix1 = camera
+cardInfo.colorMatrix2 = camera
+cardInfo.baselineExposure = 1
+for (kelvin, tint) in [(2800.0, 0.0), (4300.0, 12.0), (5600.0, -20.0), (9000.0, 30.0)] {
+    guard let neutral = ColorScience.neutral(kelvin: kelvin, tint: tint, info: cardInfo) else {
+        check("šedá karta \(Int(kelvin)) K", false)
+        continue
+    }
+    var reading = GreyCard.reading(blocks: Array(repeating: neutral * 0.045, count: 36), clipped: 0)
+    reading.info = cardInfo
+    reading.iso = 100
+    reading.seconds = 1.0 / 48
+    let found = GreyCard.white(reading)
+    check("šedá karta \(Int(kelvin)) K: bílá", close(found?.kelvin ?? 0, kelvin, 1) && close(found?.tint ?? 999, tint, 0.1))
+    check("šedá karta \(Int(kelvin)) K: je použitelná", GreyCard.problem(reading) == nil)
+    // 0,045 * 2 = 0,09, tedy clona pod 18 %. Poloviční čas závěrky znamená další dvojnásobek ISO.
+    check("šedá karta \(Int(kelvin)) K: ISO", close(GreyCard.iso(reading, seconds: 1.0 / 48), 200, 1e-6)
+          && close(GreyCard.iso(reading, seconds: 1.0 / 96), 400, 1e-6) && close(reading.stopsOver, -1, 1e-9))
+}
+let cardBlock = SIMD3<Double>(0.05, 0.09, 0.06)
+func cardProblem(_ blocks: [SIMD3<Double>], _ clipped: Double = 0) -> Bool {
+    GreyCard.problem(GreyCard.reading(blocks: blocks, clipped: clipped)) != nil
+}
+check("šedá karta: přepal, tma a nejednotná plocha se odmítnou",
+      !cardProblem([cardBlock, cardBlock * 1.1]) && cardProblem([cardBlock, cardBlock], 0.02)
+      && cardProblem([cardBlock * 0.01, cardBlock * 0.01]) && cardProblem([cardBlock, cardBlock * 1.6])
+      && cardProblem([cardBlock, SIMD3<Double>(0.07, 0.09, 0.06)]))
+var firstFrame = GreyCard.reading(blocks: [cardBlock], clipped: 0)
+firstFrame.iso = 100
+firstFrame.seconds = 0.02
+var nextFrame = GreyCard.reading(blocks: [cardBlock * 2], clipped: 0)
+nextFrame.iso = 200
+nextFrame.seconds = 0.02
+check("šedá karta: průměr snímků s různou expozicí",
+      close(GreyCard.average([firstFrame, nextFrame])?.mean.y ?? 0, 0.18, 1e-9))
+
+// Grafy: bod v políčku se musí objevit na správném místě obrázku
+func litPixel(_ kind: ScopeKind, _ cell: Int) -> (x: Int, y: Int)? {
+    var bins = [UInt32](repeating: 0, count: ScopeMath.cells)
+    bins[cell] = 1000
+    let pixels = ScopeMath.pixels(kind, bins: bins, samples: 1000)
+    let size = ScopeMath.size(kind)
+    guard pixels.count == size.width * size.height * 4 else { return nil }
+    let lit = (0..<(size.width * size.height)).filter { pixels[$0 * 4 + 3] > 0 }
+    guard lit.count == 1, let one = lit.first else { return nil }
+    return (one % size.width, one / size.width)
+}
+let dark = litPixel(.waveform, 5), bright = litPixel(.parade, (ScopeMath.levels - 1) * ScopeMath.columns + 100)
+check("waveform: černá je dole", dark?.x == 5 && dark?.y == ScopeMath.levels - 1)
+check("parade: bílá je nahoře", bright?.x == 100 && bright?.y == 0)
+let reddish = litPixel(.vectorscope, (ScopeMath.side - 1) * ScopeMath.side + 70)
+check("vektorskop: červená je nahoře", reddish?.x == 70 && reddish?.y == 0)
+check("waveform: čáry", close(ScopeMath.grey, 0.488, 1e-3) && close(ScopeMath.black, 0.1505, 1e-3))
+let greyPlace = ScopeMath.chroma(SIMD3<Double>(repeating: 0.5))
+check("vektorskop: šedá uprostřed a terčíky uvnitř", simd_length(greyPlace) < 1e-9
+      && ScopeMath.targets.allSatisfy { simd_length(ScopeMath.chroma($0 * 0.75)) < 1 })
+// Světlá pleť převedená do Rec.709, odpovídá poli 7 v ukázkové scéně
+let skin = ScopeMath.chroma(SIMD3<Double>(0.645, 0.490, 0.401))
+check("vektorskop: pleť leží u své čáry", close(atan2(skin.y, skin.x) * 180 / Double.pi, ScopeMath.skinAngle, 8))
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

@@ -84,6 +84,10 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var histogram: [UInt32] = []
     @Published private(set) var clipCode = 1.0
     @Published private(set) var audioLevel: Float = -80
+    /// Zvuk v posledních dvou vteřinách narazil na strop.
+    @Published private(set) var audioClipped = false
+    /// Právě se měří šedá karta.
+    @Published private(set) var measuringGrey = false
     @Published private(set) var freeMinutes: Int?
     @Published private(set) var thermal = ProcessInfo.ThermalState.nominal
     @Published private(set) var message: String?
@@ -96,6 +100,8 @@ final class CameraEngine: NSObject, ObservableObject {
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
+    let scopes = ScopeMaker()
+    let microphone = Microphone()
 
     private let work = DispatchQueue(label: "raw.work", qos: .userInitiated)
     private let writing = DispatchQueue(label: "clip.writing", qos: .userInitiated)
@@ -104,6 +110,7 @@ final class CameraEngine: NSObject, ObservableObject {
     // work
     private var processor: RawProcessor?
     private let probe = SensorProbe()
+    private let greyMeter = GreyMeter()
     private var recipe = Recipe()
     private var take: Take?
     private var lastFrameTime = 0.0
@@ -113,6 +120,7 @@ final class CameraEngine: NSObject, ObservableObject {
     // writing
     private var audioTarget: ClipRecorder?
     private var audioPower: Float = -80
+    private var audioClipTime = 0.0
     // hlavní vlákno
     private var mode = CaptureMode.all.first { $0.name == UserDefaults.standard.string(forKey: "captureMode") }
     private var streaming = false
@@ -130,7 +138,10 @@ final class CameraEngine: NSObject, ObservableObject {
 
     /// Otočení rozhraní proti senzoru po 90 stupních. Nastavuje ho náhled.
     var quarterTurns = 0 {
-        didSet { monitor.quarterTurns = quarterTurns }
+        didSet {
+            monitor.quarterTurns = quarterTurns
+            scopes.quarterTurns = quarterTurns
+        }
     }
 
     // MARK: Start
@@ -165,7 +176,10 @@ final class CameraEngine: NSObject, ObservableObject {
             guard let first = found.first(where: { $0.label == "1×" }) ?? found.first else {
                 throw SimpleError("Zadní kamera nenalezena")
             }
+            let wish = await MainActor.run { MicWish(self.settings) }
             try await onSession {
+                // Vybraný mikrofon musí být nastavený dřív, než se kamera rozběhne.
+                if microphone, !wish.isEmpty { _ = self.microphone.apply(wish, hardware: self.hardware) }
                 try self.hardware.start(lens: first, microphone: microphone, audioDelegate: self,
                                         audioQueue: self.writing)
             }
@@ -271,6 +285,11 @@ final class CameraEngine: NSObject, ObservableObject {
         pushRecipe()
         if settings.frame != old.frame || settings.codec != old.codec || settings.rate != old.rate
             || settings.megabits != old.megabits { refreshFreeSpace() }
+        if settings.mic != old.mic || settings.micBluetooth != old.micBluetooth {
+            applyMicrophone()
+        } else if settings.micGains != old.micGains {
+            refreshMicrophone()
+        }
         guard phase == .ready, !isRecording else { return }
         if settings.rate != old.rate {
             reconfigure()
@@ -289,6 +308,7 @@ final class CameraEngine: NSObject, ObservableObject {
                           denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens)
         work.async { self.recipe = next }
         monitor.settings = settings
+        scopes.kind = settings.scope
     }
 
     private func enqueue(_ action: @escaping () async -> Void) {
@@ -460,6 +480,132 @@ final class CameraEngine: NSObject, ObservableObject {
         endPull()
         let moveExposure = shutter == .auto && !(isRecording && settings.lockExposureOnRecord)
         device { try self.hardware.focus(at: point, exposure: moveExposure) }
+    }
+
+    // MARK: Šedá karta
+
+    /// Podle karty uprostřed obrazu nastaví bílou a ISO tak, aby vyšla neutrální a na 18 %.
+    func useGreyCard() {
+        guard phase == .ready, !isRecording, !isSaving, !measuringGrey else { return }
+        measuringGrey = true
+        needsRawMonitor() // bez RAW snímků není co měřit
+        say("Měřím šedou kartu…")
+        Task { @MainActor in
+            let text = await self.matchGreyCard()
+            self.measuringGrey = false
+            if let text { self.say(text) }
+        }
+    }
+
+    /// Vrátí výsledek pro uživatele, nil = měření přerušil záznam nebo změna objektivu.
+    @MainActor private func matchGreyCard() async -> String? {
+        let startLens = lens
+        var picked: (kelvin: Double, tint: Double)?
+        var left = 0.0
+        // Po nastavení se měří znovu. Skutečné ISO ani základní expozice nesedí vždy přesně.
+        for round in 0..<3 {
+            let result = await readGreyCard()
+            guard phase == .ready, !isRecording, lens == startLens else { return nil }
+            guard var reading = result else { return "Z kamery nechodí RAW snímky, zkus to znovu" }
+            if let problem = GreyCard.problem(reading) { return problem }
+
+            if picked == nil {
+                guard let found = GreyCard.white(reading) else {
+                    return "Světlo na kartě je moc barevné, bílá se podle něj nedá nastavit"
+                }
+                picked = found
+                setWhite(.manual(kelvin: found.kelvin, tint: found.tint))
+            }
+
+            left = reading.stopsOver
+            if round > 0, abs(left) <= GreyCard.tolerance { break }
+            let seconds = shutter.seconds(rate: settings.rate) ?? settings.rate.duration.seconds / 2
+            if reading.iso <= 0 || reading.seconds <= 0 { // metadata expozici neuvádějí
+                reading.iso = Double(liveISO > 0 ? liveISO : 100)
+                reading.seconds = liveShutter > 0 ? liveShutter : seconds
+            }
+            let wanted = GreyCard.iso(reading, seconds: seconds)
+            guard wanted.isFinite, wanted > 0 else { return "Expozice se podle karty nedá spočítat" }
+            let range = isoRange
+            let iso = min(max(Float(wanted), range.lowerBound), range.upperBound)
+            // S automatickou závěrkou se při ručním ISO nastaví 180° stejně jako jinde.
+            setISO(iso)
+            left = log2(Double(iso) / wanted)
+            if round < 2 { await Self.pause(0.6) }
+        }
+        guard let chosen = picked else { return nil }
+        var text = String(format: "Šedá karta: %.0f K, odstín %+.0f, ISO %.0f", chosen.kelvin, chosen.tint,
+                          Double(isoLocked ?? liveISO))
+        if left > 0.15 {
+            text += String(format: ". Je o %.1f EV světlejší, uber světlo nebo zkrať závěrku", left)
+        } else if left < -0.15 {
+            text += String(format: ". Je o %.1f EV tmavší, přidej světlo nebo prodluž závěrku", -left)
+        }
+        return text
+    }
+
+    /// Průměr ze čtyř nových snímků, nil = nepřišly do pěti vteřin.
+    private func readGreyCard() async -> GreyReading? {
+        await withCheckedContinuation { (done: CheckedContinuation<GreyReading?, Never>) in
+            work.async {
+                let id = self.greyMeter.start(frames: 4) { done.resume(returning: $0) }
+                self.work.asyncAfter(deadline: .now() + 5) { self.greyMeter.giveUp(id) }
+            }
+        }
+    }
+
+    // MARK: Mikrofon
+
+    /// Během záznamu se vstup nemění, výběr se použije až po něm.
+    private func applyMicrophone() {
+        #if !targetEnvironment(simulator)
+        guard !isRecording, !isSaving else { return }
+        let wish = MicWish(settings)
+        hardware.queue.async {
+            guard self.hardware.hasAudio else { return }
+            if let problem = self.microphone.apply(wish, hardware: self.hardware) { self.say(problem) }
+            self.refreshAudioFormat()
+        }
+        #endif
+    }
+
+    /// Přečte dostupné vstupy a nastaví uloženou hlasitost.
+    func refreshMicrophone() {
+        #if !targetEnvironment(simulator)
+        guard !isRecording, !isSaving else { return }
+        let wish = MicWish(settings)
+        hardware.queue.async {
+            guard self.hardware.hasAudio else { return }
+            self.microphone.refresh(wish)
+            self.refreshAudioFormat()
+        }
+        #endif
+    }
+
+    /// Jiný mikrofon může mít jiný počet kanálů a vzorkování. Volá se na frontě kamery.
+    private func refreshAudioFormat() {
+        guard let format = hardware.audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) else { return }
+        ui { self.audioSettings = format }
+    }
+
+    private func audioRouteChanged(_ note: Notification) {
+        let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+        let reason = AVAudioSession.RouteChangeReason(rawValue: raw) ?? .unknown
+        let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        let plugged = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
+        guard isRecording || isSaving else {
+            if plugged { applyMicrophone() } else { refreshMicrophone() }
+            return
+        }
+        guard isRecording, plugged else { return }
+        let before = previous?.inputs.first?.uid
+        let start = reason == .oldDeviceUnavailable ? "Mikrofon se odpojil" : "Vstup zvuku se změnil"
+        hardware.queue.async {
+            self.microphone.hold()
+            if let before, before != AVAudioSession.sharedInstance().currentRoute.inputs.first?.uid {
+                self.say("\(start), nahrává \(Microphone.currentName)")
+            }
+        }
     }
 
     // MARK: Plynulé přeostření
@@ -677,6 +823,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 self.applyExposure()
                 if self.white == .auto { self.applyWhite() }
                 if self.settings.monitor == .camera { self.reconfigure(onlyStream: true) }
+                self.applyMicrophone() // za záznamu se mohl mikrofon odpojit nebo vrátit
                 UIApplication.shared.endBackgroundTask(background)
             }
         }
@@ -685,11 +832,12 @@ final class CameraEngine: NSObject, ObservableObject {
     /// Natočený klip posune klapku na další pokus, nepovedený po sobě nenechá ani údaje.
     private func updateSlate(after take: Take, kept: Bool, inPhotos: Bool) {
         let slate = take.settings.slate
-        guard slate.on, let name = take.recorder?.url.lastPathComponent else { return }
+        guard let name = take.recorder?.url.lastPathComponent else { return }
         guard kept else {
             ClipNotes.shared.remove(name)
             return
         }
+        guard slate.on else { return }
         if inPhotos { ClipNotes.shared[name].inPhotos = true }
         settings.slate.advance(past: slate.note)
     }
@@ -759,6 +907,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
 
         var info = RawMetadata.parse(frame.metadata)
+        greyMeter.look(at: frame, info: info, saturation: probe.saturation)
         if case .manual(let kelvin, let tint) = recipe.white,
            let neutral = ColorScience.neutral(kelvin: kelvin, tint: tint, info: info) {
             info.neutral = neutral
@@ -837,7 +986,10 @@ final class CameraEngine: NSObject, ObservableObject {
     private func rendered(_ result: Result<MonitorFrame, Error>, _ milliseconds: Double, take: Take?,
                           output: CVPixelBuffer?, index: Int, time: Double) {
         // Obraz jde na displej rovnou, nečeká ve frontě za zpracováním dalšího snímku.
-        if case .success(let frame) = result { monitor.publish(frame, time: time) }
+        if case .success(let frame) = result {
+            monitor.publish(frame, time: time)
+            scopes.look(at: frame)
+        }
         work.async {
             if case .success(let frame) = result {
                 self.publishLive(frame)
@@ -890,11 +1042,11 @@ final class CameraEngine: NSObject, ObservableObject {
                 + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
             audioSettings: take.audioSettings)
         take.recorder = recorder
-        if s.slate.on {
-            // Hned, aby údaje zůstaly i klipu zachráněnému po pádu.
-            let name = recorder.url.lastPathComponent, note = s.slate.note
-            ui { ClipNotes.shared[name] = note }
-        }
+        // Hned, aby údaje zůstaly i klipu zachráněnému po pádu. Vzhled z náhledu pak použije galerie.
+        var note = s.slate.on ? s.slate.note : ClipNote()
+        if s.monitor == .film { note.look = s.look }
+        let name = recorder.url.lastPathComponent, final = note
+        ui { ClipNotes.shared[name] = final }
         writing.async { self.audioTarget = recorder }
     }
 
@@ -922,7 +1074,7 @@ final class CameraEngine: NSObject, ObservableObject {
         let count = (take?.lastIndex ?? -1) + 1, missing = take?.missing ?? 0, recording = take != nil
         ui {
             self.liveFPS = fps
-            if self.settings.histogram { self.histogram = frame.histogram }
+            if self.settings.scope == .histogram { self.histogram = frame.histogram }
             self.clipCode = ColorScience.encodeAppleLog(frame.clip)
             if recording, self.isRecording {
                 self.frameCount = count
@@ -943,7 +1095,11 @@ final class CameraEngine: NSObject, ObservableObject {
         followLight()
         writing.async {
             let power = self.audioPower
-            self.ui { if self.audioLevel != power { self.audioLevel = power } }
+            let clipped = CACurrentMediaTime() - self.audioClipTime < 2
+            self.ui {
+                if self.audioLevel != power { self.audioLevel = power }
+                if self.audioClipped != clipped { self.audioClipped = clipped }
+            }
         }
         let heat = ProcessInfo.processInfo.thermalState
         if heat != thermal { thermal = heat }
@@ -970,7 +1126,12 @@ final class CameraEngine: NSObject, ObservableObject {
             }
         }
         center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: nil, queue: .main) {
-            [weak self] _ in self?.reconfigure()
+            [weak self] _ in
+            self?.applyMicrophone() // hovor mohl nastavení zvuku změnit
+            self?.reconfigure()
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) {
+            [weak self] note in self?.audioRouteChanged(note)
         }
         center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: nil, queue: .main) {
             [weak self] note in
@@ -1168,6 +1329,8 @@ extension CameraEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         audioPower = connection.audioChannels.map { $0.averagePowerLevel }.max() ?? -80
+        let peak = connection.audioChannels.map { $0.peakHoldLevel }.max() ?? -80
+        if peak > -0.3 { audioClipTime = CACurrentMediaTime() }
         audioTarget?.appendAudio(sampleBuffer)
     }
 }
