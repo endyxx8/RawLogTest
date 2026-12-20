@@ -134,17 +134,24 @@ struct Chips<Value: Hashable>: View {
     let action: (Value) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(values, id: \.self) { value in
-                    Button(label(value)) { action(value) }
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(value == selected ? Color.black : Color.white)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: 34)
-                        .background(value == selected ? Color.accent : Color.tile, in: Capsule())
-                        .buttonStyle(.plain)
+        ScrollViewReader { place in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(values, id: \.self) { value in
+                        Button(label(value)) { action(value) }
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(value == selected ? Color.black : Color.white)
+                            .padding(.horizontal, 11)
+                            .frame(minHeight: 34)
+                            .background(value == selected ? Color.accent : Color.tile, in: Capsule())
+                            .buttonStyle(.plain)
+                    }
                 }
+            }
+            // Vybraná možnost nesmí zůstat schovaná za okrajem.
+            .onAppear { if let selected { place.scrollTo(selected) } }
+            .onChange(of: selected) { _, now in
+                if let now { withAnimation { place.scrollTo(now) } }
             }
         }
     }

@@ -40,7 +40,7 @@ extension FilmLook {
         FilmLook(.modern, "Blade Runner 2049", exposure: 0.063, contrast: 0.611, black: 0.003, white: 0.94,
                  balance: (-0.105, -0.001), warm: 1.814, cool: 2, green: 1.135, teal: 0.25, gold: -0.039,
                  shadows: (-0.009, -0.005), lights: (0.061, 0.036)),
-        FilmLook(.modern, "Blade Runner 2049 Vegas", exposure: 0.1, contrast: 0.7, black: 0.01, white: 0.94,
+        FilmLook(.modern, "Vegas 2049", exposure: 0.1, contrast: 0.7, black: 0.01, white: 0.94,
                  balance: (0.42, -0.62), warm: 1.6, cool: 1, green: 0.8, teal: 0.25, gold: -0.06,
                  shadows: (-0.03, 0.014), lights: (0.13, -0.004)),
         FilmLook(.modern, "Mad Max", exposure: 0.241, contrast: 0.79, black: 0.011, white: 0.98,

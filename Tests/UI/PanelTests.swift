@@ -70,6 +70,30 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(guide.isSelected, "výřez se nezapnul")
     }
 
+    /// Přehrávač naležato: nabídka vzhledů se musí vejít a nesmí zakrýt horní tlačítka.
+    func testPlayerLandscape() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "landscape-player", "-galleryLook", "Grandhotel Budapešť"]
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let export = app.buttons["Exportovat video"]
+        XCTAssertTrue(export.waitForExistence(timeout: 60), "přehrávač se neotevřel")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-sirka.png"))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "obraz se neotočil")
+        let look = app.buttons["Grandhotel Budapešť"], group = app.buttons["Moderní filmy"]
+        XCTAssertTrue(look.isHittable && look.isSelected, "vybraný vzhled není vidět")
+        XCTAssertTrue(export.isHittable && app.buttons["Zavřít"].isHittable, "chybí horní tlačítka")
+        XCTAssertGreaterThan(group.frame.minY, export.frame.maxY, "nabídka zakrývá horní tlačítka")
+        app.buttons["Skrýt vzhledy"].tap()
+        XCTAssertTrue(look.waitForNonExistence(timeout: 3), "nabídka nejde zavřít")
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-sirka-bez.png"))
+        app.buttons["Zobrazit vzhledy"].tap()
+    }
+
     /// Celá cesta galerií: přehrát, přepnout vzhled, vyexportovat. Klipy tam nechal simulator.sh.
     func testPlayerAndExport() {
         continueAfterFailure = false

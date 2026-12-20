@@ -83,28 +83,33 @@ struct FilmLook: Identifiable, Equatable {
     }
 
     /// Tabulka pro GPU, RGBA, červená běží nejrychleji. Vstupem je log klipu.
-    func cube(_ profile: LogTarget, size: Int = 33) -> [Float] {
+    /// Pod 65 bodů na stranu už je u sytých barev vidět odchylka od přesného výpočtu.
+    func cube(_ profile: LogTarget, size: Int = 65) -> [Float] {
         let matrix = ColorScience.toRec709(profile)
         let axis = (0..<size).map { ColorScience.decodeAppleLog(Double($0) / Double(size - 1)) }
-        var values: [Float] = []
-        values.reserveCapacity(size * size * size * 4)
-        for b in axis {
-            for g in axis {
-                for r in axis {
-                    let c = color(matrix * SIMD3(r, g, b))
-                    values.append(Float(c.x))
-                    values.append(Float(c.y))
-                    values.append(Float(c.z))
-                    values.append(1)
+        let layer = size * size * 4
+        return [Float](unsafeUninitializedCapacity: layer * size) { buffer, count in
+            let out = buffer.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: size) { b in
+                var place = out + b * layer
+                for g in axis {
+                    for r in axis {
+                        let c = color(matrix * SIMD3(r, g, axis[b]))
+                        place.initialize(to: Float(c.x))
+                        (place + 1).initialize(to: Float(c.y))
+                        (place + 2).initialize(to: Float(c.z))
+                        (place + 3).initialize(to: 1)
+                        place += 4
+                    }
                 }
             }
+            count = layer * size
         }
-        return values
     }
 
     /// Stejná tabulka jako soubor .cube pro DaVinci Resolve.
     func cubeText(_ profile: LogTarget) -> String {
-        let size = 33, values = cube(profile)
+        let size = 65, values = cube(profile, size: size)
         var text = "TITLE \"RawLog \(Self.plain(name))\"\n# \(profile.rawValue) -> Rec.709\nLUT_3D_SIZE \(size)\n"
         for i in stride(from: 0, to: values.count, by: 4) {
             text += String(format: "%.6f %.6f %.6f\n", values[i], values[i + 1], values[i + 2])

@@ -26,8 +26,10 @@ final class GalleryRenderer {
     private var lut: MTLTexture
     private var working: MTLTexture?
     private var films: [String: MTLTexture] = [:]
+    private let cubeSize: Int
 
-    init(lut cube: CubeLUT?) throws {
+    /// Malým náhledům stačí menší tabulka, zato jich je v paměti víc.
+    init(lut cube: CubeLUT?, cubeSize: Int = 65) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary() else {
             throw SimpleError("Metal není k dispozici")
@@ -45,6 +47,7 @@ final class GalleryRenderer {
         guard let cache else { throw SimpleError("Nejde vytvořit Metal texture cache") }
         self.device = device
         self.commands = commands
+        self.cubeSize = cubeSize
         self.cache = cache
         self.render = try kernel("galleryRender")
         self.pack = try kernel("galleryPack")
@@ -166,7 +169,9 @@ final class GalleryRenderer {
         guard let film = look.filmLook else { return lut }
         let key = film.name + clip.profile.rawValue
         if let ready = films[key] { return ready }
-        guard let made = try? Self.makeLUT(size: 33, values: film.cube(clip.profile), device: device) else { return lut }
+        guard let made = try? Self.makeLUT(size: cubeSize, values: film.cube(clip.profile, size: cubeSize),
+                                           device: device) else { return lut }
+        if cubeSize > 33, films.count >= 8 { films = [:] } // velká tabulka má přes 2 MB
         films[key] = made
         return made
     }

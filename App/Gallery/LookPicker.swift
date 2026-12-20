@@ -8,7 +8,7 @@ private actor ThumbMaker {
     init(hasLUT: Bool) async throws {
         var lut: CubeLUT?
         if hasLUT { lut = try? await GalleryLUT.load() }
-        renderer = try GalleryRenderer(lut: lut)
+        renderer = try GalleryRenderer(lut: lut, cubeSize: 33)
     }
 
     func make(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook) -> CGImage? {
@@ -90,7 +90,7 @@ struct LookPicker: View {
                         Image(decorative: image, scale: 1).resizable().scaledToFill()
                     }
                 }
-                .frame(width: 80, height: 50)
+                .frame(width: 88, height: 55)
                 .clipShape(RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(chosen ? Color.accent : Color(white: 0.25), lineWidth: chosen ? 2.5 : 0.5))
@@ -99,7 +99,7 @@ struct LookPicker: View {
                     .foregroundStyle(chosen ? Color.accent : Color.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                    .frame(width: 84)
+                    .frame(width: 94)
             }
             .contentShape(Rectangle())
         }

@@ -85,7 +85,7 @@ for name in landscape-player portrait-player landscape-exportsheet portrait-expo
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 # Filmové vzhledy v galerii, argument nahrazuje naposledy vybraný vzhled.
-for shot in "landscape-player:Matrix" "portrait-player:Kmotr" "landscape-player:Blade Runner 2049 Vegas" "portrait-exportsheet:Vlog"; do
+for shot in "landscape-player:Matrix" "portrait-player:Kmotr" "landscape-player:Vegas 2049" "portrait-exportsheet:Vlog"; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "${shot%%:*}" -galleryLook "${shot#*:}" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -101,4 +101,6 @@ ls -l shots
 set +e
 xcodebuild test -project RawLog.xcodeproj -scheme RawLog -destination "id=$DEVICE" -derivedDataPath build \
   CODE_SIGN_IDENTITY=- 2>&1 | tee shots/uitest.log | grep -E "error:|Test Case|TEST"
-exit "${PIPESTATUS[0]}"
+RESULT="${PIPESTATUS[0]}"
+cp /tmp/rawlog-sirka*.png shots/
+exit "$RESULT"
