@@ -257,7 +257,13 @@ struct WhitePanel: View {
 }
 
 struct FocusPanel: View {
+    static let secondsKey = "focusPullSeconds"
+
     @ObservedObject var engine: CameraEngine
+    @Environment(\.verticalSizeClass) private var height
+    @AppStorage(FocusPanel.secondsKey) private var seconds = 2.0
+
+    init(engine: CameraEngine) { self.engine = engine }
 
     private var selected: Int {
         switch engine.focus {
@@ -269,16 +275,116 @@ struct FocusPanel: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Chips(values: [0, 1, 2], selected: selected, label: { ["Průběžné AF", "Zámek", "Ručně"][$0] },
+            Chips(values: modes, selected: selected, label: { ["Průběžné AF", "Zámek", "Ručně"][$0] },
                   action: { engine.setFocus($0 == 0 ? .auto : $0 == 1 ? .locked : .manual(engine.liveLens)) })
             LabeledSlider(title: "Ostření", text: String(format: "%.2f", engine.liveLens),
-                          value: Binding(get: {
-                              if case .manual(let p) = engine.focus { return Double(p) }
-                              return Double(engine.liveLens)
-                          }, set: { engine.setFocus(.manual(Float($0))) }), range: 0...1)
-            Text("Vlevo blízko, vpravo nekonečno. Klepnutím do obrazu zaostříš na místo.")
-                .font(.system(size: 11)).foregroundStyle(Color(white: 0.65))
+                          value: Binding(get: { shownPosition }, set: { engine.setFocus(.manual(Float($0))) }),
+                          range: 0...1)
+                .disabled(!engine.canSetLens)
+            // Na šířku se délka schová do nabídky, ať lišta nezakryje obraz, na který se ostří.
+            HStack(spacing: 6) {
+                pullButtons
+                if height == .compact { PullDurationMenu() }
+            }
+            .disabled(!engine.canSetLens)
+            .opacity(engine.canSetLens ? 1 : 0.4)
+            if height != .compact, engine.canSetLens { PullDurationChips() }
+            if height != .compact || !engine.canSetLens { hint }
         }
+    }
+
+    private var modes: [Int] { engine.canSetLens ? [0, 1, 2] : [0, 1] }
+
+    /// Při přejezdu posuvník ukazuje, kde objektiv je, ne kam jede.
+    private var shownPosition: Double {
+        if engine.pulling == nil, case .manual(let p) = engine.focus { return Double(p) }
+        return Double(engine.liveLens)
+    }
+
+    @ViewBuilder private var pullButtons: some View {
+        ForEach(FocusMark.allCases) { mark in
+            PullButton(title: "Uložit \(mark.rawValue)", value: engine.focusMarks[mark], on: false) {
+                engine.saveFocus(mark)
+            }
+        }
+        ForEach(FocusMark.allCases) { mark in
+            PullButton(title: "Na \(mark.rawValue)", value: engine.focusMarks[mark], on: engine.pulling == mark) {
+                engine.pullFocus(to: mark, duration: seconds)
+            }
+            .disabled(engine.focusMarks[mark] == nil)
+        }
+    }
+
+    private var hint: some View {
+        Text(engine.canSetLens
+             ? "Vlevo blízko, vpravo nekonečno. Ulož místa A a B a plynule mezi nimi přeostři."
+             : "Tenhle objektiv neumí ruční ostření.")
+            .font(.system(size: 11)).foregroundStyle(Color(white: 0.65))
+    }
+}
+
+private struct PullButton: View {
+    let title: String
+    let value: Float?
+    let on: Bool
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    private var color: Color {
+        if on { return .black }
+        return value == nil ? .white : .accent
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 0) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                if let value { Text(String(format: "%.2f", value)).font(.system(size: 9).monospacedDigit()) }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(color.opacity(enabled ? 1 : 0.4))
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(on ? Color.accent : Color.tile, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value.map { String(format: "%.2f", $0) } ?? "")
+    }
+}
+
+private func pullLabel(_ seconds: Double) -> String { seconds == 0.5 ? "0,5 s" : "\(Int(seconds)) s" }
+
+private struct PullDurationChips: View {
+    @AppStorage(FocusPanel.secondsKey) private var seconds = 2.0
+
+    var body: some View {
+        Chips(values: FocusPull.durations, selected: seconds, label: { pullLabel($0) }, action: { seconds = $0 })
+    }
+}
+
+/// Nemá žádné vstupy, takže ji živé hodnoty v liště nepřekreslují a nabídka zůstane v klidu otevřená.
+private struct PullDurationMenu: View {
+    @AppStorage(FocusPanel.secondsKey) private var seconds = 2.0
+
+    var body: some View {
+        Menu {
+            Picker("Délka přeostření", selection: $seconds) {
+                ForEach(FocusPull.durations, id: \.self) { Text(pullLabel($0)).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "timer").font(.system(size: 12))
+                Text(pullLabel(seconds)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            .frame(width: 62, height: 34)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: 9))
+        }
+        .accessibilityLabel("Délka přeostření, \(pullLabel(seconds))")
     }
 }
 

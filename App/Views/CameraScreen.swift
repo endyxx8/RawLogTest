@@ -18,12 +18,14 @@ extension Color {
 
 /// Která lišta je otevřená nad spodním okrajem obrazu.
 enum Panel: Equatable {
-    case shutter, iso, white, focus, guide, view
+    case shutter, iso, white, focus, guide, view, presets
 }
 
 struct CameraScreen: View {
     @StateObject private var engine = CameraEngine()
     @State private var panel: Panel?
+    /// Čistý režim: zůstane jen obraz, výřez s mřížkou, záznam a časový kód.
+    @State private var clean = false
     @State private var showSettings = false
     @State private var showLibrary = false
     @State private var focusPoint: CGPoint?
@@ -34,15 +36,18 @@ struct CameraScreen: View {
             let wide = geo.size.width > geo.size.height
             let layout = wide ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
             layout {
-                if wide { leftColumn } else { tallStatusBar }
+                // Obraz je vždycky druhý. Mění se jen okolí, takže se náhled nikdy nezakládá znovu.
+                leadingControls(wide: wide)
                 VStack(spacing: 6) {
-                    if wide { statusBar }
+                    if wide && !clean { statusBar }
                     picture
                 }
-                if wide { rightColumn } else { bottomControls }
+                trailingControls(wide: wide)
             }
-            .padding(wide ? .vertical : .horizontal, 8)
+            .padding(wide ? .vertical : .horizontal, clean ? 0 : 8)
         }
+        // Klávesnice u názvu předvolby nesmí zmáčknout obraz a ovládání.
+        .ignoresSafeArea(.keyboard)
         .background(Color.black.ignoresSafeArea())
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -60,7 +65,30 @@ struct CameraScreen: View {
             if name.hasSuffix("library") { showLibrary = true }
             if name.hasSuffix("guide") { panel = .guide }
             if name.hasSuffix("iso") { panel = .iso }
+            if name.hasSuffix("presets") { panel = .presets }
+            if name.hasSuffix("clean") { clean = true }
+            if name.hasSuffix("focus") {
+                engine.setFocus(.manual(0.2))
+                engine.saveFocus(.a)
+                engine.setFocus(.manual(0.8))
+                engine.saveFocus(.b)
+                panel = .focus
+            }
             #endif
+        }
+    }
+
+    @ViewBuilder private func leadingControls(wide: Bool) -> some View {
+        if !clean {
+            if wide { leftColumn } else { tallStatusBar }
+        }
+    }
+
+    @ViewBuilder private func trailingControls(wide: Bool) -> some View {
+        if clean {
+            if wide { cleanColumn } else { cleanRow }
+        } else {
+            if wide { rightColumn } else { bottomControls }
         }
     }
 
@@ -98,7 +126,7 @@ struct CameraScreen: View {
                                     cross: engine.settings.centerCross)
                             .frame(width: cut.0, height: cut.1)
                     }
-                    if engine.settings.level { LevelOverlay() }
+                    if engine.settings.level && !clean { LevelOverlay() }
                     if let focusPoint {
                         RoundedRectangle(cornerRadius: 4)
                             .stroke(Color.accent, lineWidth: 1.5)
@@ -114,7 +142,7 @@ struct CameraScreen: View {
             .frame(width: width, height: height)
             .overlay(alignment: .topLeading) { badges.padding(8) }
             .overlay(alignment: .topTrailing) {
-                if engine.settings.histogram && !showsCamera {
+                if engine.settings.histogram && !showsCamera && !clean {
                     HistogramView(bins: engine.histogram, clipCode: engine.clipCode)
                         .frame(width: 112, height: 52)
                         .padding(8)
@@ -129,16 +157,8 @@ struct CameraScreen: View {
 
     private var badges: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if engine.settings.guide {
-                let frame = landscapeFrame
-                let upright = engine.quarterTurns % 2 == 1
-                let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
-                let cut = engine.settings.guideAspect.fit(width: w, height: h)
-                Badge("\(engine.settings.guideAspect.rawValue)  \(Int(cut.width) & ~1) × \(Int(cut.height) & ~1)")
-            }
-            if engine.loupe { Badge("Lupa 3×", color: .accent) }
-            if engine.settings.falseColor { Badge("False color", color: .accent) }
-            if let warning = engine.speedWarning { Badge(warning, color: .orange) }
+            // V čistém režimu zůstávají jen varování, kvůli kterým může klip dopadnout špatně.
+            if clean { spaceWarning } else { infoBadges }
             if engine.missingFrames > 0, engine.isRecording {
                 Badge("Vynechané snímky: \(engine.missingFrames)", color: .red)
             }
@@ -149,6 +169,26 @@ struct CameraScreen: View {
         }
         .allowsHitTesting(false)
         .animation(.default, value: engine.message)
+    }
+
+    @ViewBuilder private var infoBadges: some View {
+        if engine.settings.guide { Badge(guideText) }
+        if engine.loupe { Badge("Lupa 3×", color: .accent) }
+        if engine.settings.falseColor { Badge("False color", color: .accent) }
+        if let warning = engine.speedWarning { Badge(warning, color: .orange) }
+    }
+
+    /// Volné místo jinak ukazuje stavový řádek.
+    @ViewBuilder private var spaceWarning: some View {
+        if let minutes = engine.freeMinutes, minutes < 5 { Badge("Zbývá \(minutes) min", color: .red) }
+    }
+
+    private var guideText: String {
+        let frame = landscapeFrame
+        let upright = engine.quarterTurns % 2 == 1
+        let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
+        let cut = engine.settings.guideAspect.fit(width: w, height: h)
+        return "\(engine.settings.guideAspect.rawValue)  \(Int(cut.width) & ~1) × \(Int(cut.height) & ~1)"
     }
 
     private func tapFocus(_ point: CGPoint, width: Double, height: Double) {
@@ -204,7 +244,7 @@ struct CameraScreen: View {
     // MARK: Stavový řádek
 
     private var statusBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             clock
             Spacer(minLength: 4)
             formatButton
@@ -232,15 +272,31 @@ struct CameraScreen: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Ukazuje formát a otevírá předvolby. Jednotlivě se formát mění v Nastavení.
     private var formatButton: some View {
-        Button { showSettings = true } label: {
-            Text("\(engine.settings.rate.rawValue) fps · \(engine.settings.frame.rawValue) · \(codecText)")
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .foregroundStyle(.white)
+        let color: Color = panel == .presets ? .accent : .white
+        return Button { toggle(.presets) } label: {
+            HStack(spacing: 4) {
+                Text(formatText)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color.tile, in: Capsule())
+            // Prstem se dá trefit i kousek vedle.
+            .contentShape(Rectangle().inset(by: -8))
         }
+        .buttonStyle(.plain)
         .disabled(engine.isRecording)
+        .accessibilityLabel("Předvolby, \(formatText)")
+    }
+
+    private var formatText: String {
+        "\(engine.settings.rate.rawValue) fps · \(engine.settings.frame.rawValue) · \(codecText)"
     }
 
     private var meters: some View {
@@ -271,14 +327,18 @@ struct CameraScreen: View {
         VStack(spacing: 8) {
             parameterTiles
             Spacer(minLength: 0)
-            lensPicker
+            lensPicker(size: 32)
         }
         .frame(width: 104)
     }
 
     private var rightColumn: some View {
         VStack(spacing: 10) {
-            LazyVGrid(columns: [GridItem(.fixed(48)), GridItem(.fixed(48))], spacing: 8) { toolButtons }
+            LazyVGrid(columns: [GridItem(.fixed(48)), GridItem(.fixed(48))], spacing: 8) {
+                toolButtons
+                ToolButton("Čistý režim", icon: Self.cleanIcon, on: false) { setClean(true) }
+            }
+            .frame(height: Self.toolsHeight)
             Spacer(minLength: 0)
             recordButton
             Spacer(minLength: 0)
@@ -291,15 +351,69 @@ struct CameraScreen: View {
         VStack(spacing: 10) {
             HStack(spacing: 8) { parameterTiles }
             HStack(spacing: 0) { toolButtons }
-            HStack {
+            // Obě pružná pole jsou stejně široká, záznam proto zůstává uprostřed.
+            HStack(spacing: 4) {
                 libraryButton
-                Spacer()
+                lensPicker(size: engine.lenses.count > 2 ? 28 : 32).frame(maxWidth: .infinity)
                 recordButton
-                Spacer()
+                RoundButton("Čistý režim", icon: Self.cleanIcon) { setClean(true) }.frame(maxWidth: .infinity)
                 settingsButton
             }
-            .overlay(alignment: .leading) { lensPicker.padding(.leading, 58) }
         }
+        .padding(.bottom, 4)
+    }
+
+    // MARK: Čistý režim
+
+    private static let cleanIcon = "arrow.up.left.and.arrow.down.right"
+    /// Čtyři řady tlačítek po 40 bodech a tři mezery po 8.
+    private static let toolsHeight: CGFloat = 184
+
+    private func setClean(_ on: Bool) {
+        panel = nil
+        focusPoint = nil // obraz změní velikost, značka by zůstala jinde
+        clean = on
+    }
+
+    private var cleanExit: some View {
+        RoundButton("Zobrazit ovládání", icon: "arrow.down.right.and.arrow.up.left") { setClean(false) }
+            .opacity(0.7)
+    }
+
+    private var cleanTimecode: some View {
+        Text(timecode)
+            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            .foregroundStyle(engine.isRecording ? Color.red : Color.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+    }
+
+    /// Stejné rozměry jako pravý sloupec: záznam i přepínač zůstanou, kde je prst čeká,
+    /// a druhé klepnutí po přepnutí nemůže omylem spustit záznam.
+    private var cleanColumn: some View {
+        VStack(spacing: 10) {
+            cleanExit.frame(height: Self.toolsHeight, alignment: .bottom)
+            Spacer(minLength: 0)
+            recordButton
+            Spacer(minLength: 0)
+            cleanTimecode.frame(height: 46)
+        }
+        .frame(width: 76)
+        .padding(.vertical, 8)
+    }
+
+    /// Totéž na výšku: stejné rozložení jako spodní řada ovládání.
+    private var cleanRow: some View {
+        HStack(spacing: 4) {
+            cleanTimecode.frame(maxWidth: .infinity)
+            recordButton
+            HStack(spacing: 4) {
+                cleanExit.frame(maxWidth: .infinity)
+                Color.clear.frame(width: 46, height: 46)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 8)
         .padding(.bottom, 4)
     }
 
@@ -379,13 +493,13 @@ struct CameraScreen: View {
         withAnimation(.easeOut(duration: 0.15)) { panel = nil }
     }
 
-    private var lensPicker: some View {
-        HStack(spacing: 4) {
+    private func lensPicker(size: CGFloat) -> some View {
+        HStack(spacing: size < 32 ? 3 : 4) {
             ForEach(engine.lenses) { lens in
                 Button(lens.label) { engine.select(lens) }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(lens == engine.lens ? Color.black : Color.white)
-                    .frame(width: 32, height: 32)
+                    .frame(width: size, height: size)
                     .background(lens == engine.lens ? Color.accent : Color.tile, in: Circle())
             }
         }
@@ -432,6 +546,7 @@ struct CameraScreen: View {
                 case .focus: FocusPanel(engine: engine)
                 case .guide: GuidePanel(settings: $engine.settings)
                 case .view: ViewPanel(engine: engine)
+                case .presets: PresetsPanel(engine: engine) { closePanel() }
                 }
                 Button { closePanel() } label: {
                     Image(systemName: "xmark")

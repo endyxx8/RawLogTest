@@ -17,6 +17,7 @@ final class CameraHardware {
     private(set) var rawFormat: OSType = 0
     private(set) var hasAudio = false
     private var input: AVCaptureDeviceInput?
+    private var pull: FocusPull?
 
     private var device: AVCaptureDevice? { lens?.device }
 
@@ -66,6 +67,7 @@ final class CameraHardware {
 
     func select(_ next: Lens) throws {
         guard next != lens else { return }
+        stopPull()
         let newInput = try AVCaptureDeviceInput(device: next.device)
         let oldInput = input
         var added = false
@@ -185,6 +187,7 @@ final class CameraHardware {
     // MARK: Ostření
 
     func setFocus(_ focus: Focus) throws {
+        stopPull()
         guard let device else { return }
         try withLock(device) {
             switch focus {
@@ -204,6 +207,7 @@ final class CameraHardware {
 
     /// Zaostří na bod a zůstane tam. `exposure` přesune na stejné místo i měření expozice.
     func focus(at point: CGPoint, exposure: Bool) throws {
+        stopPull()
         guard let device else { return }
         try withLock(device) {
             if device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.autoFocus) {
@@ -216,6 +220,40 @@ final class CameraHardware {
                 device.exposureMode = .continuousAutoExposure
             }
         }
+    }
+
+    /// Plynule přejede z místa, kde objektiv právě je. Každý další povel k ostření přejezd ukončí;
+    /// `done` se pak nezavolá.
+    func pullFocus(to target: Float, duration: Double, done: @escaping (Error?) -> Void) {
+        stopPull()
+        guard let device, device.isLockingFocusWithCustomLensPositionSupported else {
+            done(nil)
+            return
+        }
+        let from = device.lensPosition
+        let end = min(max(target, 0), 1)
+        pull = FocusPull(duration: duration, queue: queue) { [weak self] part in
+            guard let self else { return }
+            let position = part >= 1 ? end : from + (end - from) * Float(part)
+            do {
+                try self.withLock(device) {
+                    device.setFocusModeLocked(lensPosition: min(max(position, 0), 1), completionHandler: nil)
+                }
+            } catch {
+                self.stopPull()
+                done(error)
+                return
+            }
+            if part >= 1 {
+                self.stopPull()
+                done(nil)
+            }
+        }
+    }
+
+    func stopPull() {
+        pull?.stop()
+        pull = nil
     }
 
     // MARK: Pomůcky
