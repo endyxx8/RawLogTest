@@ -91,10 +91,13 @@ final class DemoCamera {
             let stop = (u * 11).rounded(.down) - 7 // od -7 do +3 EV okolo střední šedé
             return SIMD3(repeating: 0.18 * exp2(stop))
         }
-        let sun = exp(-(pow((u - 0.72) * 4 / 3, 2) + pow(v - 0.18, 2)) / 0.004)
-        let sky = SIMD3(0.18, 0.30, 0.55) * (1.1 - v) + SIMD3(0.35, 0.22, 0.12) * v
+        let dx: Double = (u - 0.72) * 4 / 3, dy: Double = v - 0.18
+        let sun: Double = exp(-(dx * dx + dy * dy) / 0.004)
+        let high = SIMD3<Double>(0.18, 0.30, 0.55) * (1.1 - v)
+        let sky = high + SIMD3<Double>(0.35, 0.22, 0.12) * v
         let hill = 0.36 + 0.05 * sin(u * 9) + 0.02 * sin(u * 31)
-        let ground = SIMD3(0.06, 0.09, 0.04) * (1 + 0.5 * sin(u * 400) * sin(v * 300))
+        let texture: Double = 1 + 0.5 * sin(u * 400) * sin(v * 300)
+        let ground = SIMD3<Double>(0.06, 0.09, 0.04) * texture
         return v > hill ? ground : sky + SIMD3(repeating: 6 * sun)
     }
 }

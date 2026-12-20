@@ -109,19 +109,22 @@ struct LibraryView: View {
                     } description: {
                         Text(engine.settings.destination == .photos
                              ? "Klipy se ukládají rovnou do Fotek."
-                             : "Natočené klipy se objeví tady a v aplikaci Soubory.")
+                             : "Natočené klipy se objeví tady. Odsud je uložíš do Fotek.")
                     }
                 } else {
                     List(engine.clips, id: \.self) { url in
-                        Button { playing = PlayableClip(url: url) } label: { ClipRow(url: url) }
-                            .buttonStyle(.plain)
+                        HStack {
+                            Button { playing = PlayableClip(url: url) } label: { ClipRow(url: url) }
+                                .buttonStyle(.plain)
+                            Spacer()
+                            SaveButton(engine: engine, url: url)
+                        }
                             .swipeActions {
                                 Button("Smazat", role: .destructive) { deleting = url }
                                 ShareLink(item: url).tint(.blue)
                             }
                             .contextMenu {
                                 ShareLink(item: url)
-                                Button("Přesunout do Fotek", systemImage: "photo") { engine.saveToPhotos(url) }
                                 Button("Smazat", systemImage: "trash", role: .destructive) { deleting = url }
                             }
                     }
@@ -129,8 +132,20 @@ struct LibraryView: View {
             }
             .navigationTitle("Klipy")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Hotovo") { dismiss() } }
-            .fullScreenCover(item: $playing) { ClipPlayer(url: $0.url) }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    let unsaved = engine.clips.filter { !engine.savedClips.contains($0.lastPathComponent) }
+                    if unsaved.count > 1 { Button("Uložit vše do Fotek") { engine.saveToPhotos(unsaved) } }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Hotovo") { dismiss() } }
+            }
+            .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
+            .alert("Uložení do Fotek", isPresented: Binding(
+                get: { engine.photosError != nil }, set: { if !$0 { engine.photosError = nil } })) {
+                Button("OK") {}
+            } message: {
+                Text(engine.photosError ?? "")
+            }
             .confirmationDialog("Smazat klip? Nejde to vrátit.", isPresented: Binding(
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Smazat", role: .destructive) {
@@ -138,6 +153,24 @@ struct LibraryView: View {
                     deleting = nil
                 }
             }
+        }
+    }
+}
+
+/// Tlačítko, které ukazuje i stav: uložit, ukládá se, uloženo.
+private struct SaveButton: View {
+    @ObservedObject var engine: CameraEngine
+    let url: URL
+
+    var body: some View {
+        if engine.savingClips.contains(url.lastPathComponent) {
+            ProgressView().frame(minWidth: 44)
+        } else if engine.savedClips.contains(url.lastPathComponent) {
+            Label("Ve Fotkách", systemImage: "checkmark").font(.footnote).foregroundStyle(.green)
+        } else {
+            Button("Uložit do Fotek") { engine.saveToPhotos([url]) }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
         }
     }
 }
@@ -181,6 +214,7 @@ private struct ClipRow: View {
 }
 
 private struct ClipPlayer: View {
+    @ObservedObject var engine: CameraEngine
     let url: URL
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
@@ -189,12 +223,18 @@ private struct ClipPlayer: View {
         VideoPlayer(player: player)
             .ignoresSafeArea()
             .overlay(alignment: .topTrailing) {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.headline).padding(12).background(.black.opacity(0.6), in: Circle())
+                HStack(spacing: 12) {
+                    SaveButton(engine: engine, url: url)
+                        .padding(6)
+                        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.headline).padding(12)
+                            .background(.black.opacity(0.6), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Zavřít")
                 }
-                .buttonStyle(.plain)
                 .padding()
-                .accessibilityLabel("Zavřít")
             }
             .onAppear {
                 player = AVPlayer(url: url)

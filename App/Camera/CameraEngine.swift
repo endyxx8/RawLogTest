@@ -55,6 +55,7 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var bias: Float = 0
     @Published private(set) var white = WhiteBalance.auto
     @Published private(set) var focus = Focus.auto
+    @Published var photosError: String?
     @Published var loupe = false { didSet { monitor.loupe = loupe } }
 
     @Published private(set) var isRecording = false
@@ -75,6 +76,9 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var report: [String] = []
     @Published private(set) var measuredFPS = UserDefaults.standard.double(forKey: "measuredFPS")
     @Published private(set) var clips: [URL] = []
+    /// Názvy klipů, které už mají kopii ve Fotkách.
+    @Published private(set) var savedClips = Set(UserDefaults.standard.stringArray(forKey: "savedClips") ?? [])
+    @Published private(set) var savingClips: Set<String> = []
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
@@ -513,7 +517,8 @@ final class CameraEngine: NSObject, ObservableObject {
                     + "enkodér nestíhal \(recorder.rejected)x, zvukových bloků \(recorder.audioBuffers)")
                 if error == nil {
                     lines += await LogTags.readBack(recorder.url)
-                    text = await self.store(recorder.url, to: s.destination)
+                    text = s.destination == .app ? "Klip uložen do galerie"
+                        : (await self.addToPhotos(recorder.url, move: true)).text
                     if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
                     if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
                 } else if recorder.written < s.rate.base * 5 {
@@ -539,31 +544,42 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
-    /// Přesun do Fotek. Když nejde, klip zůstane v aplikaci.
-    private func store(_ url: URL, to destination: ClipDestination) async -> String {
-        guard destination == .photos else { return "Klip uložen" }
+    /// Uloží klip do Fotek. Když to nejde, zůstane v aplikaci.
+    private func addToPhotos(_ url: URL, move: Bool) async -> (saved: Bool, text: String) {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else {
-            return "Fotky nejsou povolené, klip je v aplikaci"
+            return (false, "Přístup k Fotkám není povolený. Povol ho v Nastavení iPhonu, klip je v galerii aplikace")
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = true
+                options.shouldMoveFile = move
                 PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
             }
-            return "Klip uložen do Fotek"
+            return (true, "Klip uložen do Fotek")
         } catch {
-            return "Do Fotek to nešlo, klip je v aplikaci"
+            return (false, "Do Fotek to nešlo, klip je v galerii aplikace")
         }
     }
 
-    func saveToPhotos(_ url: URL) {
+    /// Zkopíruje klipy do Fotek, jeden po druhém. V aplikaci zůstanou, dokud je uživatel nesmaže.
+    func saveToPhotos(_ urls: [URL]) {
+        let waiting = urls.filter { !savingClips.contains($0.lastPathComponent) }
+        guard !waiting.isEmpty else { return }
+        savingClips.formUnion(waiting.map { $0.lastPathComponent })
         Task {
-            let text = await store(url, to: .photos)
-            self.ui {
-                self.say(text)
-                self.refreshClips()
+            for url in waiting {
+                let result = await self.addToPhotos(url, move: false)
+                self.ui {
+                    self.savingClips.remove(url.lastPathComponent)
+                    if result.saved {
+                        self.savedClips.insert(url.lastPathComponent)
+                        UserDefaults.standard.set(Array(self.savedClips), forKey: "savedClips")
+                    } else {
+                        self.photosError = result.text
+                    }
+                    self.refreshFreeSpace()
+                }
             }
         }
     }
@@ -797,6 +813,8 @@ final class CameraEngine: NSObject, ObservableObject {
 
     func delete(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
+        savedClips.remove(url.lastPathComponent)
+        UserDefaults.standard.set(Array(savedClips), forKey: "savedClips")
         refreshClips()
         refreshFreeSpace()
     }

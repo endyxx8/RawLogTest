@@ -115,8 +115,8 @@ enum ZebraLevel: String, CaseIterable, Identifiable, Codable {
 }
 
 enum ClipDestination: String, CaseIterable, Identifiable, Codable {
-    case photos = "Fotky"
-    case app = "Soubory v aplikaci"
+    case app = "Galerie v aplikaci"
+    case photos = "Rovnou do Fotek"
 
     var id: String { rawValue }
 }
@@ -131,7 +131,7 @@ struct CameraSettings: Codable, Equatable {
     var recordAudio = true
     var lockExposureOnRecord = true
     var lockWhiteOnRecord = true
-    var destination = ClipDestination.photos
+    var destination = ClipDestination.app
 
     // Náhled
     var monitor = MonitorMode.rec709

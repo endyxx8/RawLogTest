@@ -211,14 +211,19 @@ struct HistogramView: View {
         Canvas { context, size in
             guard bins.count == 512 else { return }
             // Krajní sloupce nesmějí srazit zbytek grafu.
-            let top = Double((1..<127).flatMap { i in (0..<3).map { bins[$0 * 128 + i] } }.max() ?? 1)
+            var highest: UInt32 = 1
+            for channel in 0..<3 {
+                for i in 1..<127 { highest = max(highest, bins[channel * 128 + i]) }
+            }
+            let top = Double(highest)
             let colors: [Color] = [.red, .green, .blue]
             context.blendMode = .screen
             for channel in 0..<3 {
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: size.height))
                 for i in 0..<128 {
-                    let value = min(1, sqrt(Double(bins[channel * 128 + i]) / max(top, 1)))
+                    let share = Double(bins[channel * 128 + i]) / top
+                    let value = min(1, share.squareRoot())
                     path.addLine(to: CGPoint(x: size.width * Double(i) / 127, y: size.height * (1 - value)))
                 }
                 path.addLine(to: CGPoint(x: size.width, y: size.height))
