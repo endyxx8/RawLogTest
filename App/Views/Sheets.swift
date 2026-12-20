@@ -185,6 +185,14 @@ private struct ClipRow: View {
     @State private var image: UIImage?
     @State private var detail = ""
 
+    /// Z názvu RawLog_2026-12-20_01-34-07 udělá 20. 12. 01:34:07.
+    private var title: String {
+        let name = url.deletingPathExtension().lastPathComponent
+        let p = name.split(whereSeparator: { "_-".contains($0) }).map(String.init)
+        guard p.count == 7, let month = Int(p[2]), let day = Int(p[3]) else { return name }
+        return "\(day). \(month). \(p[4]):\(p[5]):\(p[6])"
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
@@ -194,7 +202,7 @@ private struct ClipRow: View {
             .frame(width: 96, height: 60)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
-                Text(url.deletingPathExtension().lastPathComponent).font(.subheadline)
+                Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
         }

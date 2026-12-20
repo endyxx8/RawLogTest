@@ -274,6 +274,7 @@ struct FocusPanel: View {
 
 struct GuidePanel: View {
     @Binding var settings: CameraSettings
+    @Environment(\.verticalSizeClass) private var height
 
     var body: some View {
         VStack(spacing: 8) {
@@ -282,15 +283,28 @@ struct GuidePanel: View {
                       settings.guideAspect = $0
                       settings.guide = true
                   })
-            LabeledSlider(title: "Ztmavení", text: "\(Int((settings.guideDim * 100).rounded())) %",
-                          value: $settings.guideDim, range: 0...1, step: 0.05)
-            HStack {
-                Toggle("Rámeček", isOn: $settings.guideLine).fixedSize()
-                Spacer()
-                Button("Černé pruhy") { settings.guideDim = 1 }.buttonStyle(.bordered)
+            // Na šířku jen jeden řádek, aby lišta nezakryla výřez, který se zrovna nastavuje.
+            if height == .compact {
+                HStack(spacing: 10) { slider; buttons }
+            } else {
+                slider
+                HStack { buttons; Spacer() }
             }
-            .font(.system(size: 13))
         }
+    }
+
+    private var slider: some View {
+        LabeledSlider(title: "Ztmavení", text: "\(Int((settings.guideDim * 100).rounded())) %",
+                      value: $settings.guideDim, range: 0...1, step: 0.05)
+    }
+
+    private var buttons: some View {
+        Group {
+            Toggle("Rámeček", isOn: $settings.guideLine).toggleStyle(.button)
+            Button("Černé pruhy") { settings.guideDim = settings.guideDim == 1 ? 0.65 : 1 }.buttonStyle(.bordered)
+        }
+        .font(.system(size: 12))
+        .fixedSize()
     }
 }
 

@@ -1,58 +1,54 @@
-# RawLogTest
+# RawLog
 
-Testovací iPhone aplikace. Zjistí, kolik RAW snímků za sekundu telefon zvládne, a natočí krátký klip v Apple Log 2 nebo Apple Log.
+Filmařská kamera pro iPhone. Natáčí z RAW dat senzoru rovnou do Apple Log 2 nebo Apple Log, bez odšumění, doostření a tone mappingu od iOS.
 
-Potřebuje iOS 17.2 nebo novější. Značku Apple Log 2 umí do souboru zapsat až iOS 26.
-
-## Jak to funguje
-
-1. Za každý snímek náhledu si aplikace vyžádá jeden 14bit RAW přes rozhraní pro focení.
-2. GPU ho vyvolá: odečte černou, vyváží bílou, dopočítá barvy, opraví přepaly a převede do gamutu Apple Log 2.
-3. Použije křivku Apple Log a uloží 10bit HEVC nebo ProRes se zvukem.
-
-Aplikace nepoužívá odšumění, doostření ani tone mapping.
-
-## Sestavení bez Macu
-
-1. Nahraj tuhle složku do repozitáře na GitHubu.
-2. Na kartě **Actions** počkej na dokončení úlohy **Sestavit IPA**.
-3. Stáhni výsledek `RawLogTest` a rozbal ho. Uvnitř je `RawLogTest.ipa`.
-
-Na Macu stačí `brew install xcodegen`, `xcodegen generate` a otevřít projekt v Xcode.
+Potřebuje iOS 17.2 nebo novější. Značku Apple Log 2 umí do souboru zapsat až iOS 26, na starším ji nastavíš ve střihovém programu ručně.
 
 ## Instalace z Windows
 
-1. Nainstaluj Sideloadly a připoj iPhone kabelem.
-2. Přetáhni do něj `RawLogTest.ipa` a přihlas se svým Apple ID.
-3. V iPhonu zapni **Nastavení > Soukromí a zabezpečení > Režim pro vývojáře**.
-4. V **Nastavení > Obecné > VPN a správa zařízení** potvrď důvěru svému Apple ID.
+1. Připoj iPhone kabelem a v telefonu potvrď, že počítači důvěřuješ.
+2. Přetáhni `RawLog.ipa` do Sideloadly, zadej Apple ID a stiskni **Start**.
+3. V iPhonu potvrď důvěru v **Nastavení > Obecné > VPN a správa zařízení**.
+4. Zapni **Nastavení > Soukromí a zabezpečení > Režim pro vývojáře**. Telefon se restartuje.
 
-S bezplatným Apple ID aplikace po 7 dnech přestane fungovat a je potřeba ji nainstalovat znovu.
+S bezplatným Apple ID je potřeba aplikaci po 7 dnech nainstalovat znovu. Starou nemaž, přišel bys o klipy v ní.
 
-## Test
+## První spuštění
 
-1. Přepni telefon do tichého režimu, jinak může při každém snímku cvaknout závěrka.
-2. Vypni zámek otáčení, aby aplikace poznala polohu telefonu.
-3. Namiř na dobře osvětlenou scénu a stiskni **1. Změřit RAW**. Trvá to asi 20 sekund.
-4. Nech Apple Log 2, 4K, HEVC, 24 fps a 5 s a stiskni **2. Natočit klip**.
-5. Přes tlačítka **Klip** a **Report** pošli oba soubory do počítače. Jsou i v aplikaci Soubory.
+Přepni telefon do tichého režimu, jinak může při snímání cvakat závěrka. Aplikace při prvním spuštění asi 15 sekund měří, jak rychle telefon umí posílat RAW snímky. Namiř ho přitom na osvětlenou scénu.
 
-Expozice, bílá a ostření se při natáčení zamknou. Náhled ukazuje běžný obraz z kamery, ne log.
+Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze oranžové varování. Chybějící snímky se v klipu opakují a jejich počet je vidět při záznamu.
 
-## Jak číst výsledek
+## Ovládání
 
-| RAW/s | Co to znamená |
+| Tlačítko | Co dělá |
 |---|---|
-| 29 a víc | Stačí na 30 fps |
-| 24 až 29 | Stačí na 24 fps, případně 25 |
-| pod 24 | Video by trhalo, chybějící snímky se jen opakují |
+| Závěrka | Auto nebo úhel 45° až 360° |
+| ISO | Auto nebo ručně. S pevnou závěrkou a ISO na Auto se ISO dorovnává samo |
+| Bílá | Auto, zámek, nebo teplota a odstín |
+| Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo |
+| Mřížka | Třetiny, zlatý řez, 4 × 4, úhlopříčky |
+| Výřez | 2.39:1, 2:1, 1.85:1, 16:9, 1:1, 4:5 a 9:16 s nastavitelným ztmavením okolí |
+| Vodováha | Srovnaný horizont zezelená |
+| Zebra | Šrafy na přepalu senzoru, nebo ½ či 1 EV před ním |
+| Zvýraznění ostrosti | Zeleně obarví ostré hrany |
+| Lupa | Třikrát zvětší střed náhledu |
+| Náhled | Rec.709, Log, vlastní LUT, nebo běžný obraz kamery. Také false color a histogram |
 
-Když **Převod nestíhal** nebo **Enkodér nestíhal** není 0, zkus Full HD nebo kratší klip.
+Mřížka, výřez ani LUT se do záznamu nezapisují. Nahrávat jde i tlačítky hlasitosti.
 
-V části o klipu zkontroluj řádek **Log křivka**. Když je tam `neuvedeno`, nastav v DaVinci Resolve barevný prostor klipu ručně na Apple Log 2.
+Barvy ve false color: zelená je střední šedá, růžová světlá pleť, oranžová méně než ½ EV pod přepalem, červená přepal, modrá hluboké stíny, fialová ztracené stíny.
 
-## Co tahle verze neumí
+## Klipy
 
-- Neopravuje tmavší a barevně posunuté okraje objektivu.
-- Nemá stabilizaci, ruční závěrku ani ISO a používá jen hlavní kameru.
-- Barvy vycházejí z metadat telefonu a ještě se musí doladit podle skutečného klipu.
+Klipy se ukládají do galerie v aplikaci. Tlačítkem **Uložit do Fotek** zkopíruješ jeden, nahoře jde uložit všechny. V aplikaci zůstanou, dokud je nesmažeš. V Nastavení jde zapnout ukládání rovnou do Fotek.
+
+## Co aplikace neumí
+
+- Korekci tmavších a barevně posunutých okrajů objektivu.
+- Elektronickou stabilizaci.
+- Víc než 30 fps.
+
+## Sestavení
+
+Každé nahrání na GitHub spustí úlohu **Sestavit IPA**. Artefakt `RawLog` obsahuje aplikaci, `Simulator` obrazovky a zkušební klipy ze simulátoru.

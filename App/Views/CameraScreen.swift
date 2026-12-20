@@ -34,7 +34,7 @@ struct CameraScreen: View {
             let wide = geo.size.width > geo.size.height
             let layout = wide ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
             layout {
-                if wide { leftColumn } else { statusBar }
+                if wide { leftColumn } else { tallStatusBar }
                 VStack(spacing: 6) {
                     if wide { statusBar }
                     picture
@@ -125,7 +125,7 @@ struct CameraScreen: View {
                 let upright = engine.quarterTurns % 2 == 1
                 let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
                 let cut = engine.settings.guideAspect.fit(width: w, height: h)
-                Badge("\(engine.settings.guideAspect.rawValue)  \(Int(cut.width)) × \(Int(cut.height))")
+                Badge("\(engine.settings.guideAspect.rawValue)  \(Int(cut.width) & ~1) × \(Int(cut.height) & ~1)")
             }
             if engine.loupe { Badge("Lupa 3×", color: .accent) }
             if engine.settings.falseColor { Badge("False color", color: .accent) }
@@ -194,30 +194,54 @@ struct CameraScreen: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Circle().fill(engine.isRecording ? Color.red : Color(white: 0.35)).frame(width: 9, height: 9)
-                Text(timecode).font(.system(size: 17, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(engine.isRecording ? Color.red : Color.white)
-            }
-            .accessibilityElement(children: .combine)
+            clock
             Spacer(minLength: 4)
-            Button { showSettings = true } label: {
-                Text("\(engine.settings.rate.rawValue) · \(engine.settings.frame.rawValue) · \(codecText)")
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(.white)
-            }
-            .disabled(engine.isRecording)
+            formatButton
             Spacer(minLength: 4)
+            meters
+        }
+        .frame(height: 24)
+    }
+
+    /// Na výšku se všechno na jeden řádek nevejde.
+    private var tallStatusBar: some View {
+        VStack(spacing: 2) {
+            HStack { clock; Spacer(); HStack(spacing: 10) { meters } }
+            formatButton
+        }
+    }
+
+    private var clock: some View {
+        HStack(spacing: 6) {
+            Circle().fill(engine.isRecording ? Color.red : Color(white: 0.35)).frame(width: 9, height: 9)
+            Text(timecode).font(.system(size: 17, weight: .semibold).monospacedDigit())
+                .foregroundStyle(engine.isRecording ? Color.red : Color.white)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var formatButton: some View {
+        Button { showSettings = true } label: {
+            Text("\(engine.settings.rate.rawValue) fps · \(engine.settings.frame.rawValue) · \(codecText)")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(.white)
+        }
+        .disabled(engine.isRecording)
+    }
+
+    private var meters: some View {
+        Group {
             if engine.settings.recordAudio { AudioMeter(level: engine.audioLevel) }
             if let minutes = engine.freeMinutes {
                 Label(minutes >= 600 ? "\(minutes / 60) h" : "\(minutes) min", systemImage: "internaldrive")
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(minutes < 5 ? Color.red : Color(white: 0.75))
+                    .fixedSize()
             }
         }
-        .frame(height: 24)
     }
 
     private var codecText: String {

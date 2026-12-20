@@ -210,7 +210,7 @@ final class ClipRecorder {
         return buffer
     }
 
-    /// `index` je pořadí snímku v přesném rastru fps. Díry se vyplní posledním snímkem.
+    /// `index` je pořadí snímku v přesném rastru fps. Díry se vyplní posledním snímkem, pokud enkodér stíhá.
     func append(_ buffer: CVPixelBuffer, index: Int, start startTime: CMTime) {
         guard index > lastIndex else { return }
         if start == nil {
@@ -221,8 +221,9 @@ final class ClipRecorder {
             queued.forEach { appendAudio($0) }
         }
         if let lastBuffer {
-            while lastIndex + 1 < index {
-                guard push(lastBuffer, index: lastIndex + 1) else { return }
+            // Opakuje se jen do volného enkodéru, skutečné snímky mají přednost.
+            while lastIndex + 1 < index, video.isReadyForMoreMediaData {
+                guard push(lastBuffer, index: lastIndex + 1) else { break }
                 filled += 1
             }
         }

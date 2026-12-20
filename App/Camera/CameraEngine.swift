@@ -94,6 +94,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var lastFrameTime = 0.0
     private var recentTimes: [Double] = []
     private var lastPublish = 0.0
+    private var seenSize = (width: 4032, height: 3024)
     // writing
     private var audioTarget: ClipRecorder?
     private var audioPower: Float = -80
@@ -591,6 +592,11 @@ final class CameraEngine: NSObject, ObservableObject {
         let time = frame.time.seconds
         guard time > lastFrameTime + 0.004 else { return } // stejný snímek podruhé nebo pozdě
         lastFrameTime = time
+        let size = (width: CVPixelBufferGetWidth(frame.pixels), height: CVPixelBufferGetHeight(frame.pixels))
+        if size != seenSize {
+            seenSize = size
+            ui { self.rawSize = size }
+        }
 
         var info = RawMetadata.parse(frame.metadata)
         if case .manual(let kelvin, let tint) = recipe.white,
