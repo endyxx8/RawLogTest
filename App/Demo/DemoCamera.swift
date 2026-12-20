@@ -148,6 +148,10 @@ enum DemoScript {
             s.zebra = true
             s.guideAspect = .wide
             s.guideDim = 1
+        case let look where look.hasSuffix("look"):
+            s.monitor = .film
+            s.look = look.hasPrefix("portrait") ? "Kmotr" : "Matrix"
+            s.guide = false
         case "uhd":
             s.frame = .uhd
             s.peaking = true
@@ -193,6 +197,8 @@ enum DemoScript {
         if let matrix = FilmLook.named("Matrix") {
             jobs.append(("matrix", 0, ExportOptions(look: .film(matrix), aspect: nil, position: 0.5, longSide: 1920)))
             jobs.append(("matrix_log1", 1, ExportOptions(look: .film(matrix), aspect: nil, position: 0.5, longSide: 1920)))
+            jobs.append(("matrix_pul", 0, ExportOptions(look: .film(matrix), aspect: nil, position: 0.5, longSide: 1920,
+                                                        strength: 0.5)))
         }
         // Obrací hodnoty, takže se pozná, že se LUT opravdu použil.
         let negative = "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0"

@@ -38,6 +38,7 @@ private struct DisplayParams {
     var row2 = SIMD4<Float>()
     var options = SIMD4<UInt32>()
     var values = SIMD4<Float>()
+    var extra = SIMD4<Float>(1, 0, 0, 0)
 }
 
 /// Poslední hotový snímek a jeho vykreslení na displej.
@@ -92,7 +93,11 @@ final class MonitorFeed {
         return try? device.makeRenderPipelineState(descriptor: d)
     }()
     private lazy var lut: MTLTexture? = try? makeLUT(
-        CubeLUT(text: "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"))
+        size: 2, values: [0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1])
+
+    /// Hotová tabulka filmového vzhledu a název té, která se zrovna počítá.
+    private var film: (key: String, table: MTLTexture)?
+    private var computing: String?
 
     private func locked<T>(_ action: () -> T) -> T {
         lock.lock()
@@ -115,7 +120,7 @@ final class MonitorFeed {
     }
 
     func setLUT(_ cube: CubeLUT) throws {
-        let texture = try makeLUT(cube)
+        let texture = try makeLUT(size: cube.size, values: cube.values)
         display.async { self.lut = texture }
         redraw()
     }
@@ -142,19 +147,40 @@ final class MonitorFeed {
         display.async { self.draw() }
     }
 
-    private func makeLUT(_ cube: CubeLUT) throws -> MTLTexture {
+    /// Tabulka vzhledu, nebo nil, dokud není hotová. Počítá se bokem, náhled mezitím ukazuje Rec.709.
+    private func filmTable(_ name: String, _ profile: LogTarget) -> MTLTexture? {
+        let key = name + profile.rawValue
+        if let film, film.key == key { return film.table }
+        guard computing != key, let look = FilmLook.named(name) else { return nil }
+        computing = key
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let values = look.cube(profile, parallel: false)
+            self?.display.async {
+                // Mezitím si mohl někdo vybrat jiný vzhled, ten se počítá zvlášť.
+                guard let self, self.computing == key else { return }
+                if let table = try? self.makeLUT(size: 65, values: values) {
+                    self.film = (key, table)
+                    self.computing = nil
+                }
+                self.redraw()
+            }
+        }
+        return nil
+    }
+
+    private func makeLUT(size: Int, values: [Float]) throws -> MTLTexture {
         let d = MTLTextureDescriptor()
         d.textureType = .type3D
         d.pixelFormat = .rgba16Float // na rozdíl od 32bit umí všechny iPhony hladce prokládat
-        d.width = cube.size
-        d.height = cube.size
-        d.depth = cube.size
+        d.width = size
+        d.height = size
+        d.depth = size
         d.usage = .shaderRead
         d.storageMode = .shared
         guard let texture = device?.makeTexture(descriptor: d) else { throw SimpleError("málo paměti GPU") }
-        let half = cube.values.map { Float16($0) }
-        texture.replace(region: MTLRegionMake3D(0, 0, 0, cube.size, cube.size, cube.size), mipmapLevel: 0, slice: 0,
-                        withBytes: half, bytesPerRow: cube.size * 8, bytesPerImage: cube.size * cube.size * 8)
+        let half = values.map { Float16($0) }
+        texture.replace(region: MTLRegionMake3D(0, 0, 0, size, size, size), mipmapLevel: 0, slice: 0,
+                        withBytes: half, bytesPerRow: size * 8, bytesPerImage: size * size * 8)
         return texture
     }
 
@@ -179,13 +205,16 @@ final class MonitorFeed {
         p.row0 = row(rows.columns.0)
         p.row1 = row(rows.columns.1)
         p.row2 = row(rows.columns.2)
-        let mode: UInt32 = settings.falseColor ? 3 : settings.monitor == .log ? 0 : settings.monitor == .lut ? 2 : 1
+        let chosen = settings.monitor == .film && !settings.falseColor ? filmTable(settings.look, frame.profile) : nil
+        let usesTable = settings.monitor == .lut || chosen != nil
+        let mode: UInt32 = settings.falseColor ? 3 : settings.monitor == .log ? 0 : usesTable ? 2 : 1
+        if chosen != nil { p.extra.x = Float(settings.lookStrength) }
         p.options = SIMD4(mode, settings.zebra ? 1 : 0, settings.peaking ? 1 : 0, UInt32(quarterTurns))
         p.values = SIMD4(Float(frame.clip * exp2(-settings.zebraLevel.stopsBelowClip)), Float(frame.clip),
                          loupe ? 3 : 1, Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1)))
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(frame.texture, index: 0)
-        encoder.setFragmentTexture(lut, index: 1)
+        encoder.setFragmentTexture(chosen ?? lut, index: 1)
         encoder.setFragmentBytes(&p, length: MemoryLayout<DisplayParams>.stride, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()

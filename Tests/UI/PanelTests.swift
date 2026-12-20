@@ -119,6 +119,17 @@ final class PanelTests: XCTestCase {
         let next = app.buttons["Blade Runner 2049"]
         XCTAssertTrue(next.waitForExistence(timeout: 5), "přejetí nepřepnulo vzhled")
         XCTAssertTrue(next.isSelected, "přejetí nepřepnulo vzhled")
+        // Oblíbené: hvězdička přidá novou skupinu na začátek a zase ji odebere.
+        app.buttons["Přidat k oblíbeným"].tap()
+        XCTAssertTrue(app.buttons["Oblíbené"].waitForExistence(timeout: 5), "chybí skupina oblíbených")
+        app.buttons["Odebrat z oblíbených"].tap()
+        XCTAssertTrue(app.buttons["Oblíbené"].waitForNonExistence(timeout: 5), "oblíbené nejdou odebrat")
+        let compare = app.buttons["Porovnat s obrazem bez vzhledu"]
+        compare.tap()
+        XCTAssertTrue(compare.isSelected, "porovnání se nezapnulo")
+        sleep(1)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-porovnani.png"))
+        compare.tap()
         app.buttons["Skrýt vzhledy"].tap()
         XCTAssertTrue(matrix.waitForNonExistence(timeout: 3), "nabídka vzhledů nejde zavřít")
         app.buttons["Zobrazit vzhledy"].tap()

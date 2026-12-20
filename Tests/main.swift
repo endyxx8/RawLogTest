@@ -59,7 +59,7 @@ for (name, second, input, output) in filmLookReference {
     let color = look.color(ColorScience.toRec709(second ? .appleLog2 : .appleLog) * linear)
     check("vzhled \(name)", close(color.x, output.0, 2e-3) && close(color.y, output.1, 2e-3) && close(color.z, output.2, 2e-3))
 }
-check("každý vzhled má kontrolu a jiný název", filmLookReference.count == FilmLook.all.count
+check("každý vzhled má kontrolu a jiný název", Set(filmLookReference.map { $0.0 }).count == FilmLook.all.count
       && Set(FilmLook.all.map(\.name)).count == FilmLook.all.count)
 
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")

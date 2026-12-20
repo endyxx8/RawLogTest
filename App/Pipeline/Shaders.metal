@@ -414,7 +414,14 @@ struct DisplayParams {
     float4 row2;
     uint4 options;  // x = režim (0 log, 1 Rec.709, 2 LUT, 3 false color), y = zebra, z = peaking, w = otočení po 90°
     float4 values;  // x = hranice zebry (lineárně), y = přepal senzoru, z = přiblížení, w = čas
+    float4 extra;   // x = síla vzhledu 0-1, platí jen pro režim 2
 };
+
+static inline float3 standardLook(float3 linear, constant DisplayParams &p) {
+    float3 x = max(float3(dot(p.row0.xyz, linear), dot(p.row1.xyz, linear), dot(p.row2.xyz, linear)), 0.0f) * 1.2f;
+    x = min(x * (1.0f + x / 36.0f) / (1.0f + x), 1.0f); // měkké stlačení světel
+    return select(1.099f * pow(x, float3(0.45f)) - 0.099f, 4.5f * x, x < 0.018f);
+}
 
 struct VertexOut {
     float4 position [[position]];
@@ -471,12 +478,11 @@ fragment float4 monitorFragment(VertexOut in [[stage_in]],
     } else if (p.options.x == 2) {
         float size = float(lut.get_width());
         color = lut.sample(smooth, clamp(encoded, 0.0f, 1.0f) * (size - 1.0f) / size + 0.5f / size).xyz;
+        if (p.extra.x < 1.0f) { color = mix(clamp(standardLook(linear, p), 0.0f, 1.0f), color, p.extra.x); }
     } else if (p.options.x == 3) {
         color = falseColor(luminance, exposure, p.values.y);
     } else {
-        float3 x = max(float3(dot(p.row0.xyz, linear), dot(p.row1.xyz, linear), dot(p.row2.xyz, linear)), 0.0f) * 1.2f;
-        x = min(x * (1.0f + x / 36.0f) / (1.0f + x), 1.0f); // měkké stlačení světel
-        color = select(1.099f * pow(x, float3(0.45f)) - 0.099f, 4.5f * x, x < 0.018f);
+        color = standardLook(linear, p);
     }
 
     if (p.options.z == 1) { // zvýraznění ostrých hran

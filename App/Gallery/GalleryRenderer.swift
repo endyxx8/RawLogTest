@@ -12,6 +12,7 @@ private struct GalleryParams {
     var crop = SIMD4<Float>()
     var target = SIMD4<Float>()
     var options = SIMD4<UInt32>()
+    var extra = SIMD4<Float>(1, 0, 0, 0)
 }
 
 /// Převádí uložené snímky na obraz ve zvoleném vzhledu. Nic mezi souborem a výsledkem nepočítá
@@ -60,7 +61,8 @@ final class GalleryRenderer {
 
     /// Nakreslí snímek doprostřed displeje s černými okraji. `crop` je ve vzpřímených pixelech klipu.
     @MainActor
-    func draw(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, crop: CGRect, in view: MTKView) -> Bool {
+    func draw(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, strength: Double, split: Double?,
+              crop: CGRect, in view: MTKView) -> Bool {
         let screen = view.drawableSize
         guard screen.width >= 1, screen.height >= 1, crop.width >= 1, crop.height >= 1 else { return false }
         var keep: [CVMetalTexture] = []
@@ -75,6 +77,7 @@ final class GalleryRenderer {
                                         originY: Double((screen.height - height) / 2),
                                         width: Double(width), height: Double(height), znear: 0, zfar: 1))
         var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        p.extra = SIMD4(Float(strength), Float(split ?? 0), 0, 0)
         encoder.setRenderPipelineState(display)
         encoder.setFragmentTexture(planes.luma, index: 0)
         encoder.setFragmentTexture(planes.chroma, index: 1)
@@ -90,7 +93,7 @@ final class GalleryRenderer {
     }
 
     /// Vyrobí jeden snímek exportu a počká, až ho GPU dopočítá. Velikost určuje `output`.
-    func export(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, crop: CGRect,
+    func export(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, strength: Double, crop: CGRect,
                 into output: CVPixelBuffer) throws {
         let width = CVPixelBufferGetWidth(output), height = CVPixelBufferGetHeight(output)
         var keep: [CVMetalTexture] = []
@@ -103,6 +106,7 @@ final class GalleryRenderer {
             throw SimpleError("Nejde připravit práci pro GPU")
         }
         var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        p.extra.x = Float(strength)
         encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
         encoder.setComputePipelineState(render)
         encoder.setTexture(source.luma, index: 0)
@@ -264,6 +268,9 @@ final class GalleryCanvas: NSObject {
     let renderer: GalleryRenderer
     let clip: ClipSource
     var look = GalleryLook.rec709 { didSet { if look != oldValue { changed = true } } }
+    var strength = 1.0 { didSet { if strength != oldValue { changed = true } } }
+    /// Porovnání: kde na obrazu začíná vzhled, vlevo od toho je Rec.709. nil = vzhled všude.
+    var split: Double? { didSet { if split != oldValue { changed = true } } }
     /// Výřez ve vzpřímených pixelech klipu, nil = celý obraz.
     var crop: CGRect? { didSet { if crop != oldValue { changed = true } } }
     var image: CVPixelBuffer? { didSet { changed = true } }
@@ -287,13 +294,17 @@ extension GalleryCanvas: MTKViewDelegate {
         if let fresh = pull?() { image = fresh }
         guard changed, let image else { return }
         let whole = CGRect(x: 0, y: 0, width: clip.uprightWidth, height: clip.uprightHeight)
-        if renderer.draw(image, clip: clip, look: look, crop: crop ?? whole, in: view) { changed = false }
+        if renderer.draw(image, clip: clip, look: look, strength: strength, split: split, crop: crop ?? whole, in: view) {
+            changed = false
+        }
     }
 }
 
 struct GallerySurface: UIViewRepresentable {
     let canvas: GalleryCanvas
     let look: GalleryLook
+    var strength = 1.0
+    var split: Double?
     var crop: CGRect?
 
     func makeUIView(context: Context) -> MTKView {
@@ -308,6 +319,8 @@ struct GallerySurface: UIViewRepresentable {
 
     func updateUIView(_ view: MTKView, context: Context) {
         canvas.look = look
+        canvas.strength = strength
+        canvas.split = split
         canvas.crop = crop
     }
 }

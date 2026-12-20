@@ -120,6 +120,10 @@ struct ClipPlayer: View {
     /// Název vzhledu, který se na chvíli ukáže po přejetí prstem.
     @State private var announced: String?
     @State private var exporting = false
+    @AppStorage(LookStrength.key) private var strength = 1.0
+    @State private var comparing = false
+    /// Kde v obrazu začíná vzhled při porovnání.
+    @State private var split = 0.5
 
     init(engine: CameraEngine, url: URL) {
         self.engine = engine
@@ -201,23 +205,38 @@ struct ClipPlayer: View {
     }
 
     private var picture: some View {
-        ZStack {
-            if let canvas = playback.canvas {
-                GallerySurface(canvas: canvas, look: look)
-            } else if playback.problem == nil {
-                ProgressView()
+        GeometryReader { geo in
+            ZStack {
+                if let canvas = playback.canvas {
+                    GallerySurface(canvas: canvas, look: look, strength: strength, split: comparing ? split : nil)
+                } else if playback.problem == nil {
+                    ProgressView()
+                }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } }
+                    // Přejetí do strany přepne na další nebo předchozí vzhled, i když je ovládání schované.
+                    // Při porovnání se místo toho táhne hranicí mezi obrazem bez vzhledu a se vzhledem.
+                    .gesture(DragGesture(minimumDistance: comparing ? 2 : 30).onChanged { drag in
+                        if comparing { split = place(drag.location.x, in: geo.size) }
+                    }.onEnded { drag in
+                        if comparing { return }
+                        let move = drag.translation
+                        if abs(move.width) > 50, abs(move.width) > abs(move.height) * 1.5 { step(move.width < 0 ? 1 : -1) }
+                    })
             }
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() } }
-                // Přejetí do strany přepne na další nebo předchozí vzhled, i když je ovládání schované.
-                .gesture(DragGesture(minimumDistance: 30).onEnded { drag in
-                    let move = drag.translation
-                    if abs(move.width) > 50, abs(move.width) > abs(move.height) * 1.5 { step(move.width < 0 ? 1 : -1) }
-                })
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
+    }
+
+    /// Vodorovné místo prstu jako podíl šířky obrazu, po stranách můžou být černé okraje.
+    private func place(_ x: CGFloat, in size: CGSize) -> Double {
+        guard let clip = playback.canvas?.clip, size.height > 0 else { return split }
+        let shape = CGFloat(clip.uprightWidth) / CGFloat(max(clip.uprightHeight, 1))
+        let width = min(size.width, size.height * shape)
+        guard width > 0 else { return split }
+        return Double(min(max((x - (size.width - width) / 2) / width, 0.02), 0.98))
     }
 
     private var topBar: some View {
@@ -251,7 +270,8 @@ struct ClipPlayer: View {
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             if looksOpen {
-                LookPicker(canvas: playback.canvas, hasLUT: hasLUT, moment: moment, look: $look)
+                LookPicker(canvas: playback.canvas, hasLUT: hasLUT, moment: moment, look: $look,
+                           compare: $comparing)
             }
             HStack(spacing: 12) {
                 Button { playback.toggle() } label: {

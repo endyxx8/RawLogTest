@@ -12,6 +12,7 @@ struct GalleryParams {
     float4 crop;    // výřez v otočeném (vzpřímeném) obrazu, v pixelech klipu: x, y, šířka, výška
     float4 target;  // x, y = rozměr výsledku; z, w = Kr a Kb výstupní matice YCbCr
     uint4 options;  // x = vzhled (0 log, 1 Rec.709, 2 LUT), y = otočení po 90°, z = 1 pro klip 4:2:0
+    float4 extra;   // x = síla vzhledu 0-1, y = kde na displeji začíná vzhled při porovnání, 0 = všude
 };
 
 struct GalleryVertexOut {
@@ -69,19 +70,23 @@ static inline float3 galleryEncoded(texture2d<float> luma, texture2d<float> chro
     return clamp(sum / float(taps * taps), 0.0f, 1.0f);
 }
 
-static inline float3 galleryLook(float3 encoded, texture3d<float> lut, constant GalleryParams &params) {
-    if (params.options.x == 0u) { return encoded; }
-    if (params.options.x == 2u) {
-        constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-        float size = float(lut.get_width());
-        return clamp(lut.sample(smooth, encoded * (size - 1.0f) / size + 0.5f / size).xyz, 0.0f, 1.0f);
-    }
+static inline float3 galleryStandard(float3 encoded, constant GalleryParams &params) {
     float3 linear = float3(galleryLogInverse(encoded.x), galleryLogInverse(encoded.y), galleryLogInverse(encoded.z));
     float3 x = float3(dot(params.row0.xyz, linear), dot(params.row1.xyz, linear), dot(params.row2.xyz, linear));
     x = max(x, 0.0f) * 1.2f;
     x = min(x * (1.0f + x / 36.0f) / (1.0f + x), 1.0f); // měkké stlačení světel
     float3 color = select(1.099f * pow(x, float3(0.45f)) - 0.099f, 4.5f * x, x < 0.018f);
     return clamp(color, 0.0f, 1.0f);
+}
+
+static inline float3 galleryLook(float3 encoded, texture3d<float> lut, constant GalleryParams &params) {
+    if (params.options.x == 0u) { return encoded; }
+    if (params.options.x == 1u) { return galleryStandard(encoded, params); }
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float size = float(lut.get_width());
+    float3 color = clamp(lut.sample(smooth, encoded * (size - 1.0f) / size + 0.5f / size).xyz, 0.0f, 1.0f);
+    if (params.extra.x >= 1.0f) { return color; }
+    return mix(galleryStandard(encoded, params), color, params.extra.x);
 }
 
 // MARK: Displej
@@ -100,7 +105,12 @@ fragment float4 galleryFragment(GalleryVertexOut in [[stage_in]],
                                 texture3d<float> lut [[texture(2)]],
                                 constant GalleryParams &params [[buffer(0)]]) {
     float2 p = params.crop.xy + in.uv * params.crop.zw;
-    return float4(galleryLook(galleryEncoded(luma, chroma, params, p), lut, params), 1.0f);
+    float3 encoded = galleryEncoded(luma, chroma, params, p);
+    if (params.extra.y > 0.0f) { // vlevo bez vzhledu, vpravo se vzhledem
+        if (abs(in.uv.x - params.extra.y) < fwidth(in.uv.x) * 1.5f) { return float4(1.0f); }
+        if (in.uv.x < params.extra.y) { return float4(galleryStandard(encoded, params), 1.0f); }
+    }
+    return float4(galleryLook(encoded, lut, params), 1.0f);
 }
 
 // MARK: Export

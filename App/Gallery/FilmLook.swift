@@ -1,11 +1,12 @@
 import Foundation
 import simd
 
-/// Barevný vzhled pro zobrazení a export z galerie. Klip samotný zůstává v logu.
+/// Barevný vzhled pro zobrazení a export. Klip samotný zůstává v logu.
 struct FilmLook: Identifiable, Equatable {
     enum Group: String, CaseIterable {
         case modern = "Moderní filmy"
-        case classic = "Staré filmy"
+        case nineties = "80. a 90. léta"
+        case classic = "Klasika"
         case materials = "Materiály"
         case youtube = "YouTube"
     }
@@ -14,31 +15,33 @@ struct FilmLook: Identifiable, Equatable {
     let name: String
     /// Expozice v clonách a strmost křivky.
     let exposure: Double, contrast: Double
+    /// Ohyb křivky dole (hlubší stíny) a nahoře (měkčí světla).
+    let toe: Double, shoulder: Double
     let black: Double, white: Double
     /// Vyvážení červené a modré v clonách.
     let balance: (Double, Double)
-    /// Sytost teplých barev, studených barev a osy zelená–purpurová.
-    let warm: Double, cool: Double, green: Double
-    /// Posun studených barev do tyrkysova a teplých do zlatova.
-    let teal: Double, gold: Double
+    /// O kolik jsou syté barvy tmavší. Na filmu sytost vzniká hustotou barviva, ne jasem.
+    let density: Double
+    /// Sytost a pootočení odstínu ve stupních: červená, pleť, žlutá, zelená, tyrkysová, modrá, purpurová.
+    let richness: [Double], turn: [Double]
     /// Zabarvení stínů a světel: (teplé, zelené).
     let shadows: (Double, Double), lights: (Double, Double)
 
-    init(_ group: Group, _ name: String, exposure: Double, contrast: Double, black: Double, white: Double,
-         balance: (Double, Double), warm: Double, cool: Double, green: Double, teal: Double, gold: Double,
+    init(_ group: Group, _ name: String, exposure: Double, contrast: Double, toe: Double, shoulder: Double,
+         black: Double, white: Double, balance: (Double, Double), density: Double, richness: [Double], turn: [Double],
          shadows: (Double, Double), lights: (Double, Double)) {
         self.group = group
         self.name = name
         self.exposure = exposure
         self.contrast = contrast
+        self.toe = toe
+        self.shoulder = shoulder
         self.black = black
         self.white = white
         self.balance = balance
-        self.warm = warm
-        self.cool = cool
-        self.green = green
-        self.teal = teal
-        self.gold = gold
+        self.density = density
+        self.richness = richness
+        self.turn = turn
         self.shadows = shadows
         self.lights = lights
     }
@@ -48,8 +51,32 @@ struct FilmLook: Identifiable, Equatable {
     static func named(_ name: String) -> FilmLook? { all.first { $0.name == name } }
 
     private static let luma = SIMD3<Double>(0.2126, 0.7152, 0.0722)
+    /// Kde na barevném kruhu leží sedm nastavovaných barev, poslední uzavírá kruh.
+    private static let angles: [Double] = [-26.565, -7.125, 26.565, 90, 153.435, 206.565, 270, 333.435]
 
     private static func between(_ x: Double, _ low: Double, _ high: Double) -> Double { min(max(x, low), high) }
+
+    /// Plynulý ohyb: pro záporné hodnoty nula, pro kladné přímka.
+    private static func bend(_ x: Double) -> Double { x > 30 ? x : log1p(exp(x)) }
+
+    /// Světlo v clonách od střední šedé -> 0 až 1.
+    private func tone(_ stops: Double) -> Double {
+        let low = toe * Self.bend(-(stops + 1.5) * 1.5) / 1.5
+        let high = shoulder * Self.bend((stops - 1.5) * 1.5) / 1.5
+        return 1 / (1 + exp(0.36 - contrast * (stops - low - high)))
+    }
+
+    /// Sytost a pootočení pro daný směr barvy, mezi sousedními barvami hladce.
+    private func hue(_ heat: Double, _ green: Double) -> (gain: Double, turn: Double) {
+        var degrees = atan2(green, heat) * 180 / .pi
+        if degrees < Self.angles[0] { degrees += 360 }
+        var i = 0
+        while i < 6, degrees >= Self.angles[i + 1] { i += 1 }
+        let next = (i + 1) % 7
+        var t = Self.between((degrees - Self.angles[i]) / (Self.angles[i + 1] - Self.angles[i]), 0, 1)
+        t = t * t * (3 - 2 * t)
+        return (richness[i] * (1 - t) + richness[next] * t, (turn[i] * (1 - t) + turn[next] * t) * .pi / 180)
+    }
 
     /// Lineární barva v Rec. 709 -> hotová barva pro displej.
     func color(_ input: SIMD3<Double>) -> SIMD3<Double> {
@@ -61,40 +88,59 @@ struct FilmLook: Identifiable, Equatable {
 
         let gain = SIMD3(balance.0, 0, balance.1)
         var v = SIMD3<Double>()
-        for i in 0..<3 {
-            let stops = log2(max(linear[i], 1e-6) / 0.18) + exposure + gain[i]
-            v[i] = 1 / (1 + exp(0.36 - contrast * stops))
-        }
+        for i in 0..<3 { v[i] = tone(log2(max(linear[i], 1e-6) / 0.18) + exposure + gain[i]) }
+
         // Jas a dvě barevné osy: teplá–studená a zelená–purpurová.
-        let y = simd_dot(v, Self.luma)
+        let bright = simd_dot(v, Self.luma)
         let w = v.x - v.z, m = v.y - 0.5 * (v.x + v.z)
-        let t = Self.between((y - 0.8) / 0.2, 0, 1)
-        let calm = 1 - 0.6 * t * t * (3 - 2 * t) // nejsvětlejší místa ztrácejí barvu jako na filmu
-        let warmth = max(w, 0), cold = max(-w, 0)
-        let dark = y * (1 - y) * (1 - y) * 6.75, bright = y * y * (1 - y) * 6.75
-        let hue = (m * green + teal * cold + gold * warmth) * calm + shadows.1 * dark + lights.1 * bright
-        let heat = (warmth * warm - cold * cool) * calm + shadows.0 * dark + lights.0 * bright
-        let base = y - 0.0702 * heat - 0.7152 * hue
-        let mixed = SIMD3(base + heat / 2, base + hue, base - heat / 2)
+        let at = hue(w, m)
+        let t = Self.between((bright - 0.8) / 0.2, 0, 1)
+        let rich = at.gain * (1 - 0.6 * t * t * (3 - 2 * t)) // nejsvětlejší místa ztrácejí barvu jako na filmu
+        var heat = rich * (w * cos(at.turn) - m * sin(at.turn))
+        var green = rich * (w * sin(at.turn) + m * cos(at.turn))
+        let y = bright * (1 - density * min((heat * heat + green * green).squareRoot(), 1))
+
+        let dark = y * (1 - y) * (1 - y) * 6.75, high = y * y * (1 - y) * 6.75
+        heat += shadows.0 * dark + lights.0 * high
+        green += shadows.1 * dark + lights.1 * high
+        let base = y - 0.0702 * heat - 0.7152 * green
+        let mixed = SIMD3(base + heat / 2, base + green, base - heat / 2)
         // Co se nevejde do rozsahu, se přiblíží šedé stejného jasu.
         let over = max((mixed - y).max() / max(1 - y, 1e-4), (y - mixed.min()) / max(y, 1e-4), 1)
         let fitted = SIMD3(repeating: y) + (mixed - y) / over
         return simd_clamp(black + (white - black) * fitted, SIMD3(repeating: 0), SIMD3(repeating: 1))
     }
 
+    /// Základní Rec. 709 jako v náhledu kamery, stejný výpočet je v Gallery.metal a Shaders.metal.
+    static func standard(_ linear: SIMD3<Double>) -> SIMD3<Double> {
+        var out = SIMD3<Double>()
+        for i in 0..<3 {
+            let x = max(linear[i], 0) * 1.2
+            let s = min(x * (1 + x / 36) / (1 + x), 1)
+            out[i] = min(max(s < 0.018 ? 4.5 * s : 1.099 * pow(s, 0.45) - 0.099, 0), 1)
+        }
+        return out
+    }
+
     /// Tabulka pro GPU, RGBA, červená běží nejrychleji. Vstupem je log klipu.
     /// Pod 65 bodů na stranu už je u sytých barev vidět odchylka od přesného výpočtu.
-    func cube(_ profile: LogTarget, size: Int = 65) -> [Float] {
+    /// Při natáčení se počítá na jednom jádře (`parallel: false`), aby nebrala výkon záznamu.
+    func cube(_ profile: LogTarget, size: Int = 65, strength: Double = 1, parallel: Bool = true) -> [Float] {
         let matrix = ColorScience.toRec709(profile)
         let axis = (0..<size).map { ColorScience.decodeAppleLog(Double($0) / Double(size - 1)) }
         let layer = size * size * 4
         return [Float](unsafeUninitializedCapacity: layer * size) { buffer, count in
             let out = buffer.baseAddress!
-            DispatchQueue.concurrentPerform(iterations: size) { b in
+            func fill(_ b: Int) {
                 var place = out + b * layer
                 for g in axis {
                     for r in axis {
-                        let c = color(matrix * SIMD3(r, g, axis[b]))
+                        let linear = matrix * SIMD3(r, g, axis[b])
+                        var c = color(linear)
+                        if strength < 1 {
+                            let plain = Self.standard(linear)
+                            c = plain + (c - plain) * strength
+                        }
                         place.initialize(to: Float(c.x))
                         (place + 1).initialize(to: Float(c.y))
                         (place + 2).initialize(to: Float(c.z))
@@ -103,13 +149,18 @@ struct FilmLook: Identifiable, Equatable {
                     }
                 }
             }
+            if parallel {
+                DispatchQueue.concurrentPerform(iterations: size) { fill($0) }
+            } else {
+                for b in 0..<size { fill(b) }
+            }
             count = layer * size
         }
     }
 
     /// Stejná tabulka jako soubor .cube pro DaVinci Resolve.
-    func cubeText(_ profile: LogTarget) -> String {
-        let size = 65, values = cube(profile, size: size)
+    func cubeText(_ profile: LogTarget, strength: Double = 1) -> String {
+        let size = 65, values = cube(profile, size: size, strength: strength)
         var text = "TITLE \"RawLog \(Self.plain(name))\"\n# \(profile.rawValue) -> Rec.709\nLUT_3D_SIZE \(size)\n"
         for i in stride(from: 0, to: values.count, by: 4) {
             text += String(format: "%.6f %.6f %.6f\n", values[i], values[i + 1], values[i + 2])

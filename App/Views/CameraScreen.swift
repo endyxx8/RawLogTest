@@ -77,6 +77,7 @@ struct CameraScreen: View {
             if name.hasSuffix("guide") { panel = .guide }
             if name.hasSuffix("iso") { panel = .iso }
             if name.hasSuffix("presets") { panel = .presets }
+            if name.hasSuffix("look") { panel = .view }
             if name.hasSuffix("clean") { clean = true }
             if name.hasSuffix("focus") {
                 engine.setFocus(.manual(0.2))

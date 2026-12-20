@@ -27,7 +27,7 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean log film film8 portrait portrait-presets portrait-focus portrait-clean; do
+for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean landscape-look log film film8 portrait portrait-presets portrait-focus portrait-clean portrait-look; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -85,7 +85,7 @@ for name in landscape-player portrait-player landscape-exportsheet portrait-expo
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 # Filmové vzhledy v galerii, argument nahrazuje naposledy vybraný vzhled.
-for shot in "landscape-player:Matrix" "portrait-player:Kmotr" "landscape-player:Vegas 2049" "portrait-exportsheet:Vlog"; do
+for shot in "landscape-player:Matrix" "portrait-player:Kmotr" "landscape-player:Vegas 2049" "portrait-player:Jurský park" "portrait-exportsheet:Vlog"; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "${shot%%:*}" -galleryLook "${shot#*:}" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -102,5 +102,5 @@ set +e
 xcodebuild test -project RawLog.xcodeproj -scheme RawLog -destination "id=$DEVICE" -derivedDataPath build \
   CODE_SIGN_IDENTITY=- 2>&1 | tee shots/uitest.log | grep -E "error:|Test Case|TEST"
 RESULT="${PIPESTATUS[0]}"
-cp /tmp/rawlog-sirka*.png shots/
+cp /tmp/rawlog-*.png shots/
 exit "$RESULT"

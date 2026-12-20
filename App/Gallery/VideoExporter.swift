@@ -9,6 +9,8 @@ struct ExportOptions: Equatable {
     var position = 0.5
     /// Delší strana výsledku, nil = velikost výřezu. Nikdy se nezvětšuje.
     var longSide: Int?
+    /// Síla vzhledu, 1 = celý.
+    var strength = 1.0
 }
 
 /// Rozměry exportu. Všechno je v pixelech vzpřímeného obrazu a sudé, jak to chce 4:2:0.
@@ -98,7 +100,7 @@ enum VideoExporter {
         let result = folder.appendingPathComponent(fileName(url, options: options))
         do {
             let job = try ExportJob(
-                asset: asset, clip: clip, frame: frame, look: options.look, lut: cube, output: result,
+                asset: asset, clip: clip, frame: frame, look: options.look, strength: options.strength, lut: cube, output: result,
                 video: video, end: range.end, sound: sound,
                 fileItems: fileItems, trackItems: videoItems, progress: progress)
             try await withTaskCancellationHandler {
@@ -177,6 +179,7 @@ private final class ExportJob: @unchecked Sendable {
     private let clip: ClipSource
     private let frame: ExportFrame
     private let look: GalleryLook
+    private let strength: Double
     private let end: CMTime
     private let progress: @Sendable (Double) -> Void
     private let renderer: GalleryRenderer
@@ -192,13 +195,15 @@ private final class ExportJob: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
 
-    init(asset: AVAsset, clip: ClipSource, frame: ExportFrame, look: GalleryLook, lut: CubeLUT?, output: URL,
+    init(asset: AVAsset, clip: ClipSource, frame: ExportFrame, look: GalleryLook, strength: Double, lut: CubeLUT?,
+         output: URL,
          video track: AVAssetTrack, end: CMTime, sound tracks: [(track: AVAssetTrack, format: CMFormatDescription)],
          fileItems: [AVMetadataItem], trackItems: [AVMetadataItem],
          progress: @escaping @Sendable (Double) -> Void) throws {
         self.clip = clip
         self.frame = frame
         self.look = look
+        self.strength = strength
         self.end = end
         self.progress = progress
         renderer = try GalleryRenderer(lut: look == .lut ? lut : nil)
@@ -368,7 +373,7 @@ private final class ExportJob: @unchecked Sendable {
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &created)
         guard let buffer = created else { throw SimpleError("Málo paměti") }
         Self.tag(buffer, look: look, profile: clip.profile)
-        try renderer.export(image, clip: clip, look: look, crop: frame.crop, into: buffer)
+        try renderer.export(image, clip: clip, look: look, strength: strength, crop: frame.crop, into: buffer)
 
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard adaptor.append(buffer, withPresentationTime: time) else {

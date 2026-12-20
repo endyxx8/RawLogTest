@@ -38,7 +38,7 @@ enum GalleryLook: Hashable, Identifiable {
 
     /// Všechno za sebou, tak jak se přepíná přejetím prstu po obrazu.
     static func everything(lut: Bool) -> [GalleryLook] {
-        LookGroup.allCases.flatMap { $0.looks(lut: lut) }
+        LookGroup.complete.flatMap { $0.looks(lut: lut) }
     }
 
     /// Naposledy vybraný vzhled.
@@ -50,21 +50,25 @@ enum GalleryLook: Hashable, Identifiable {
 }
 
 /// Skupiny vzhledů v galerii.
-enum LookGroup: Hashable, CaseIterable {
+enum LookGroup: Hashable {
+    case favorites
     case basic
     case film(FilmLook.Group)
 
-    static var allCases: [LookGroup] { [.basic] + FilmLook.Group.allCases.map { .film($0) } }
+    /// Každý vzhled je právě v jedné z těchto skupin, oblíbené jsou jen výběr z nich.
+    static var complete: [LookGroup] { [.basic] + FilmLook.Group.allCases.map { .film($0) } }
 
     var title: String {
         switch self {
+        case .favorites: return "Oblíbené"
         case .basic: return "Základ"
         case .film(let group): return group.rawValue
         }
     }
 
-    func looks(lut: Bool) -> [GalleryLook] {
+    func looks(lut: Bool, favorites: [String] = []) -> [GalleryLook] {
         switch self {
+        case .favorites: return favorites.compactMap { GalleryLook.titled($0, lut: lut) }
         case .basic: return GalleryLook.available(lut: lut)
         case .film(let group): return FilmLook.all.filter { $0.group == group }.map { .film($0) }
         }
@@ -73,6 +77,24 @@ enum LookGroup: Hashable, CaseIterable {
     init(_ look: GalleryLook) {
         if let film = look.filmLook { self = .film(film.group) } else { self = .basic }
     }
+}
+
+/// Oblíbené vzhledy, uložené jako názvy pod sebou.
+enum FavoriteLooks {
+    static let key = "favoriteLooks"
+
+    static func names(_ saved: String) -> [String] { saved.split(separator: "\n").map(String.init) }
+
+    static func toggled(_ name: String, in saved: String) -> String {
+        var all = names(saved)
+        if all.contains(name) { all.removeAll { $0 == name } } else { all.append(name) }
+        return all.joined(separator: "\n")
+    }
+}
+
+/// Síla vzhledu je společná pro náhled, galerii i export.
+enum LookStrength {
+    static let key = "lookStrength"
 }
 
 /// LUT, který už je v aplikaci nahraný pro náhled kamery.

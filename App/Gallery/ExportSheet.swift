@@ -127,6 +127,7 @@ struct ExportSheet: View {
     @State private var position = 0.5
     @State private var longSide = 0
     @State private var cube: URL?
+    @AppStorage(LookStrength.key) private var strength = 1.0
 
     /// První je celý obraz.
     private static let shapes: [GuideAspect?] = [nil, .scope, .flat, .wide, .square, .social, .vertical]
@@ -140,7 +141,7 @@ struct ExportSheet: View {
 
     private var options: ExportOptions {
         ExportOptions(look: look, aspect: Self.shapes[shape], position: position,
-                      longSide: longSide == 0 ? nil : longSide)
+                      longSide: longSide == 0 ? nil : longSide, strength: strength)
     }
 
     var body: some View {
@@ -193,7 +194,8 @@ struct ExportSheet: View {
         ZStack {
             Color.black
             if let canvas = model.canvas {
-                GallerySurface(canvas: canvas, look: look, crop: ExportFrame(clip: canvas.clip, options: options).crop)
+                GallerySurface(canvas: canvas, look: look, strength: strength,
+                               crop: ExportFrame(clip: canvas.clip, options: options).crop)
             } else if model.problem == nil {
                 ProgressView()
             }
@@ -241,10 +243,13 @@ struct ExportSheet: View {
             }
             mainButton("Exportovat") { model.start(url, options: options) }
         }
-        .task(id: look) {
+        .task(id: "\(look.title) \(strength)") {
             cube = nil
             guard let film = look.filmLook else { return }
-            let file = await Self.writeCube(film, clip.profile)
+            // Při tažení posuvníku se počká na konečnou hodnotu.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if Task.isCancelled { return }
+            let file = await Self.writeCube(film, clip.profile, strength)
             if !Task.isCancelled { cube = file }
         }
     }
@@ -255,11 +260,12 @@ struct ExportSheet: View {
     }
 
     /// Vybraný vzhled jako soubor, aby šly stejné barvy nasadit na log v DaVinci.
-    private nonisolated static func writeCube(_ film: FilmLook, _ profile: LogTarget) async -> URL? {
-        let name = "RawLog_\(film.fileTag)_\(profile == .appleLog ? "AppleLog" : "AppleLog2").cube"
+    private nonisolated static func writeCube(_ film: FilmLook, _ profile: LogTarget, _ strength: Double) async -> URL? {
+        let share = strength < 1 ? "_\(Int((strength * 100).rounded()))" : ""
+        let name = "RawLog_\(film.fileTag)\(share)_\(profile == .appleLog ? "AppleLog" : "AppleLog2").cube"
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         return await Task.detached(priority: .userInitiated) {
-            do { try film.cubeText(profile).write(to: file, atomically: true, encoding: .utf8) } catch { return nil }
+            do { try film.cubeText(profile, strength: strength).write(to: file, atomically: true, encoding: .utf8) } catch { return nil }
             return file
         }.value
     }

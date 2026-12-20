@@ -57,6 +57,7 @@ enum MonitorMode: String, CaseIterable, Identifiable, Codable {
     case rec709 = "Rec.709"
     case log = "Log"
     case lut = "LUT"
+    case film = "Vzhled"
     case camera = "Kamera"
 
     var id: String { rawValue }
@@ -220,6 +221,8 @@ struct CameraSettings: Codable, Equatable {
     private var filmChoice: FilmTexture?
     private var denoiseChoice: Bool?
     private var cornersChoice: Bool?
+    private var lookChoice: String?
+    private var strengthChoice: Double?
     var film: FilmTexture {
         get { filmChoice ?? .mm35 }
         set { filmChoice = newValue }
@@ -231,6 +234,16 @@ struct CameraSettings: Codable, Equatable {
     var fixCorners: Bool {
         get { cornersChoice ?? true }
         set { cornersChoice = newValue }
+    }
+
+    /// Filmový vzhled náhledu. Do záznamu nejde, ten zůstává v logu.
+    var look: String {
+        get { lookChoice ?? "Blockbuster" }
+        set { lookChoice = newValue }
+    }
+    var lookStrength: Double {
+        get { min(max(strengthChoice ?? 1, 0), 1) }
+        set { strengthChoice = newValue }
     }
 
     init() {}

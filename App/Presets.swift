@@ -28,6 +28,8 @@ struct Preset: Identifiable, Equatable {
 
     // Náhled
     var monitor: MonitorMode?
+    var look: String?
+    var lookStrength: Double?
     var grid: Bool?
     var gridStyle: GridStyle?
     var centerCross: Bool?
@@ -109,6 +111,10 @@ extension Preset {
             self.tint = tint
         }
         monitor = s.monitor
+        if s.monitor == .film {
+            look = s.look
+            lookStrength = s.lookStrength
+        }
         grid = s.grid
         gridStyle = s.gridStyle
         centerCross = s.centerCross
@@ -139,6 +145,8 @@ extension Preset {
         if let megabits, ClipCodec.hevcRates.contains(megabits) { s.megabits = megabits }
         if let profile { s.profile = profile }
         if let monitor { s.monitor = monitor == .lut && !hasLUT ? .rec709 : monitor }
+        if let look, FilmLook.named(look) != nil { s.look = look }
+        if let lookStrength { s.lookStrength = lookStrength }
         applyAids(to: &s)
         return s
     }
@@ -195,7 +203,7 @@ extension Preset: Codable {
     enum CodingKeys: String, CodingKey {
         case id, name, frame, rate, codec, megabits, profile
         case shutter, iso, white, kelvin, tint
-        case monitor, grid, gridStyle, centerCross, guide, guideAspect, guideDim, guideLine
+        case monitor, look, lookStrength, grid, gridStyle, centerCross, guide, guideAspect, guideDim, guideLine
         case level, zebra, zebraLevel, peaking, falseColor, histogram
     }
 
@@ -218,6 +226,8 @@ extension Preset: Codable {
         kelvin = read(Double.self, .kelvin)
         tint = read(Double.self, .tint)
         monitor = read(MonitorMode.self, .monitor)
+        look = read(String.self, .look)
+        lookStrength = read(Double.self, .lookStrength)
         grid = read(Bool.self, .grid)
         gridStyle = read(GridStyle.self, .gridStyle)
         centerCross = read(Bool.self, .centerCross)
@@ -248,6 +258,8 @@ extension Preset: Codable {
         try values.encodeIfPresent(kelvin, forKey: .kelvin)
         try values.encodeIfPresent(tint, forKey: .tint)
         try values.encodeIfPresent(monitor, forKey: .monitor)
+        try values.encodeIfPresent(look, forKey: .look)
+        try values.encodeIfPresent(lookStrength, forKey: .lookStrength)
         try values.encodeIfPresent(grid, forKey: .grid)
         try values.encodeIfPresent(gridStyle, forKey: .gridStyle)
         try values.encodeIfPresent(centerCross, forKey: .centerCross)
