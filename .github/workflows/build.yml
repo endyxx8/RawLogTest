@@ -7,7 +7,7 @@ on:
         description: Co se má zkoušet
         type: choice
         default: vse
-        options: [vse, objektiv, preklad]
+        options: [vse, objektiv, preklad, soubor]
       mac:
         description: Na jakém Macu (Intel má vlastní frontu)
         type: choice
@@ -63,7 +63,7 @@ jobs:
           zip -qry RawLog.ipa Payload
       # Se sítěmi má skoro 200 MB, z pracovních větví by zaplnila úložiště.
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || inputs.cast == 'soubor'
         with:
           name: RawLog
           path: RawLog.ipa
@@ -72,7 +72,7 @@ jobs:
 
   # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
   simulator:
-    if: ${{ !failure() && !cancelled() && inputs.cast != 'preklad' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !failure() && !cancelled() && inputs.cast != 'preklad' && inputs.cast != 'soubor' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     # Zkouška samotného objektivu nepotřebuje IPA.
     needs: ipa
     runs-on: ${{ inputs.mac || 'macos-26' }}
