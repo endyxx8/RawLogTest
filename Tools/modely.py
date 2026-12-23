@@ -5,6 +5,20 @@ from transformers import AutoModelForDepthEstimation, VitMatteForImageMatting
 
 torch.set_grad_enabled(False)
 
+# Tabulka poloh se zvětšuje bikubicky, což Core ML neumí. Rozměr je pevný a tabulka na obrazu nezávisí,
+# takže se spočítá už tady a do modelu jde jako hotová čísla.
+_interpolate = torch.nn.functional.interpolate
+
+
+def interpolate(value, *args, **kwargs):
+    result = _interpolate(value, *args, **kwargs)
+    if kwargs.get("mode") == "bicubic":
+        return torch.from_numpy(result.detach().numpy().copy())
+    return result
+
+
+torch.nn.functional.interpolate = interpolate
+
 
 class Depth(torch.nn.Module):
     """Obraz 0-1 v RGB -> relativní převrácená vzdálenost, větší je blíž."""
@@ -45,4 +59,6 @@ if __name__ == "__main__":
     depth = Depth()
     convert("HloubkaSirka", depth, {"image": (1, 3, 392, 518)}, "depth")
     convert("HloubkaVyska", depth, {"image": (1, 3, 518, 392)}, "depth")
-    convert("Vlasy", Matte(), {"image": (1, 3, 768, 768), "trimap": (1, 1, 768, 768)}, "alpha")
+    matte = Matte()
+    convert("VlasySirka", matte, {"image": (1, 3, 768, 1024), "trimap": (1, 1, 768, 1024)}, "alpha")
+    convert("VlasyVyska", matte, {"image": (1, 3, 1024, 768), "trimap": (1, 1, 1024, 768)}, "alpha")
