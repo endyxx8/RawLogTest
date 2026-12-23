@@ -14,7 +14,7 @@ enum Motion {
 /// jde o tytéž hodiny jako `CACurrentMediaTime`. Začátek klipu se proto jen odečte.
 final class GyroRecorder {
     private static let rate = 200.0
-    /// Kolik vzorků zůstává v paměti, když se zrovna nenatáčí. Část z nich jde před první snímek.
+    /// Kolik sekund pohybu zůstává v paměti, když se zrovna nenatáčí. Část z nich jde před první snímek.
     private static let kept = 1.0
 
     private let queue = DispatchQueue(label: "gyro.log", qos: .utility)
@@ -27,9 +27,8 @@ final class GyroRecorder {
     private var file: FileHandle?
     private var url: URL?
     private var start = 0.0
-    private var end: Double?
+    private var clipEnd: Double?
     private var lastFlush = 0.0
-    private var finishing: (() -> Void)?
     private var written = 0
     #if targetEnvironment(simulator)
     private var demo: DispatchSourceTimer?
@@ -57,7 +56,7 @@ final class GyroRecorder {
             self.file = handle
             self.url = target
             self.start = firstFrame
-            self.end = nil
+            self.clipEnd = nil
             self.written = 0
             self.lastFlush = 0
             if !self.running { self.startSensors() }
@@ -68,7 +67,7 @@ final class GyroRecorder {
     func end(lastFrame: Double, done: @escaping (Int) -> Void) {
         queue.async {
             guard self.file != nil, let current = self.url else { return done(0) }
-            self.end = lastFrame
+            self.clipEnd = lastFrame
             self.queue.asyncAfter(deadline: .now() + GyroLog.after + 0.2) {
                 // Mezitím mohl začít další klip, ten se zavírat nesmí.
                 guard self.url == current else { return done(0) }
@@ -77,15 +76,6 @@ final class GyroRecorder {
                 self.close()
                 done(count)
             }
-        }
-    }
-
-    /// Klip se nepovedl: soubor zavře a smaže.
-    func cancel() {
-        queue.async {
-            let made = self.url
-            self.close()
-            if let made { try? FileManager.default.removeItem(at: made) }
         }
     }
 
@@ -162,7 +152,7 @@ final class GyroRecorder {
         let rows = GyroLog.merge(gyro: ready, accel: accel, start: start)
         var text = ""
         text.reserveCapacity(rows.count * 48)
-        for (sample, raw) in zip(rows, ready) where GyroLog.keeps(raw.time, start: start, end: end) {
+        for (sample, raw) in zip(rows, ready) where GyroLog.keeps(raw.time, start: start, end: clipEnd) {
             text += GyroLog.row(sample)
             written += 1
         }
@@ -174,7 +164,7 @@ final class GyroRecorder {
         file?.closeFile()
         file = nil
         url = nil
-        end = nil
+        clipEnd = nil
         if !running {
             running = true // stopSensors je jinak vynechá
             stopSensors()

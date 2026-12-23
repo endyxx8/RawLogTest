@@ -291,10 +291,10 @@ final class ClipRecorder {
                 videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: hint)
             }
         }
-        guard let videoInput else { throw SimpleError("Nejde založit obrazovou stopu") }
+        guard let made = videoInput else { throw SimpleError("Nejde založit obrazovou stopu") }
         bufferAspect = tagged
         pixelAspectTagged = tagged != nil
-        video = videoInput
+        video = made
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: rotation)
         video.metadata = details.trackItems

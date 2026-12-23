@@ -107,7 +107,7 @@ enum FalloffFit {
                     centreCount += 1
                 }
                 guard v.x > 1e-4, v.y > 1e-4, v.z > 1e-4 else { continue }
-                cells.append((p, SIMD3(log2(v.x), log2(v.y), log2(v.z))))
+                cells.append((place: p, log: SIMD3<Double>(log2(v.x), log2(v.y), log2(v.z))))
             }
         }
         if centreCount == 0 || centre / centreCount < 0.04 || cells.count < grid.columns * grid.rows * 8 / 10 {

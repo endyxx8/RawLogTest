@@ -1332,9 +1332,9 @@ final class CameraEngine: NSObject, ObservableObject {
         // Řadí se podle času v názvu, klapka před ním by pořadí zpřeházela.
         clips = files.filter { $0.pathExtension == "mov" }
             .sorted { ClipName.sortKey($0.lastPathComponent) > ClipName.sortKey($1.lastPathComponent) }
-        let gyro = Set(files.filter { $0.pathExtension == GyroLog.fileExtension }
+        let withGyro = Set(files.filter { $0.pathExtension == GyroLog.fileExtension }
             .map { $0.deletingPathExtension().lastPathComponent })
-        if gyro != gyroClips { gyroClips = gyro }
+        if withGyro != gyroClips { gyroClips = withGyro }
     }
 
     /// Klip a soubory, které k němu patří, třeba data gyroskopu. Sdílí se spolu.
