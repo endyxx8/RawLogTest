@@ -54,6 +54,7 @@ struct SettingsView: View {
                         ForEach(ClipDestination.allCases) { Text($0.rawValue).tag($0) }
                     }
                 }
+                GyroSection(settings: $engine.settings)
                 Section {
                     Button(engine.lutName == nil ? "Nahrát LUT (.cube)" : "Vyměnit LUT: \(engine.lutName ?? "")") {
                         importing = true

@@ -175,7 +175,7 @@ struct GuideOverlay: View {
 
 final class LevelModel: ObservableObject {
     @Published var degrees = 0.0
-    private let motion = CMMotionManager()
+    private var motion: CMMotionManager { Motion.manager } // jeden správce pro celou aplikaci
 
     func start() {
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }

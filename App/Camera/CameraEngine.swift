@@ -20,6 +20,8 @@ private final class Take {
     var noBuffer = 0
     var error: Error?
     var notes: [String] = []
+    /// Začátek prvního snímku v hodinách telefonu, když se zapisuje gyroskop.
+    var gyroStart: Double?
 
     init(settings: CameraSettings, rotation: CGFloat, audioSettings: [String: Any]?) {
         self.settings = settings
@@ -97,11 +99,14 @@ final class CameraEngine: NSObject, ObservableObject {
     /// Názvy klipů, které už mají kopii ve Fotkách.
     @Published private(set) var savedClips = Set(UserDefaults.standard.stringArray(forKey: "savedClips") ?? [])
     @Published private(set) var savingClips: Set<String> = []
+    /// Klipy (název bez přípony), ke kterým leží soubor s daty gyroskopu.
+    @Published private(set) var gyroClips: Set<String> = []
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
     let scopes = ScopeMaker()
     let microphone = Microphone()
+    let gyro = GyroRecorder()
 
     private let work = DispatchQueue(label: "raw.work", qos: .userInitiated)
     private let writing = DispatchQueue(label: "clip.writing", qos: .userInitiated)
@@ -155,6 +160,7 @@ final class CameraEngine: NSObject, ObservableObject {
         loadLUT()
         pushRecipe()
         watchSystem()
+        gyro.setEnabled(settings.gyro)
         Task {
             #if targetEnvironment(simulator)
             await self.startDemo()
@@ -283,6 +289,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private func settingsChanged(from old: CameraSettings) {
         settings.save()
         pushRecipe()
+        if settings.gyro != old.gyro { gyro.setEnabled(settings.gyro) }
         if settings.frame != old.frame || settings.codec != old.codec || settings.rate != old.rate
             || settings.megabits != old.megabits { refreshFreeSpace() }
         if settings.mic != old.mic || settings.micBluetooth != old.micBluetooth {
@@ -770,6 +777,7 @@ final class CameraEngine: NSObject, ObservableObject {
             let stats = await withCheckedContinuation { (done: CheckedContinuation<StreamStats, Never>) in
                 self.hardware.streamer.readStats { done.resume(returning: $0) }
             }
+            let gyroRows = await self.finishGyro(take)
             let s = take.settings
             var lines = ["", "— KLIP \(Self.stamp()) —",
                          "\(s.profile.rawValue), \(s.codec.rawValue), \(s.frame.rawValue), \(s.rate.rawValue) fps"]
@@ -779,6 +787,7 @@ final class CameraEngine: NSObject, ObservableObject {
             lines.append("Film: \(s.film.rawValue), odšumění: \(s.denoise ? "ano" : "ne"), "
                 + "rohy: \(s.fixCorners ? "ano" : "ne")")
             lines.append(await self.probeSummary())
+            if let gyroRows { lines.append("Gyroskop: \(gyroRows) řádků v .gcsv") }
             let gpu = take.gpuTimes.sorted()
             if !gpu.isEmpty {
                 lines.append(String(format: "GPU na snímek: medián %.1f ms, nejhorší %.1f ms",
@@ -799,6 +808,7 @@ final class CameraEngine: NSObject, ObservableObject {
                         let result = await self.addToPhotos(recorder.url, move: true)
                         text = result.text
                         moved = result.saved
+                        if moved, gyroRows != nil { text += ", data gyroskopu zůstala v Souborech" }
                     }
                     if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
                     if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
@@ -807,6 +817,7 @@ final class CameraEngine: NSObject, ObservableObject {
                     text = "Záznam se přerušil, zachráněná část je v galerii"
                 } else {
                     try? FileManager.default.removeItem(at: recorder.url)
+                    GyroLog.removeCompanions(of: recorder.url)
                 }
                 ClipRescue.close(recorder.url)
             }
@@ -930,6 +941,7 @@ final class CameraEngine: NSObject, ObservableObject {
             if take.start == nil {
                 guard frame.time > take.readyAt else { return } // zdržené snímky z doby přípravy
                 take.start = frame.time
+                startGyro(take, at: frame.time, metadata: frame.metadata)
             }
             let elapsed = (frame.time - (take.start ?? frame.time)).seconds
             index = Int((elapsed / take.settings.rate.duration.seconds).rounded())
@@ -1048,6 +1060,31 @@ final class CameraEngine: NSObject, ObservableObject {
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = final }
         writing.async { self.audioTarget = recorder }
+    }
+
+    /// Pohyb se zapisuje v hodinách telefonu, snímky mají čas v hodinách session. Rozdíl se změří teď.
+    private func startGyro(_ take: Take, at time: CMTime, metadata: [String: Any]) {
+        guard take.settings.gyro, let url = take.recorder?.url else { return }
+        let host = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        let first = time.seconds + host - now().seconds
+        take.gyroStart = first
+        let exif = metadata["{Exif}"] as? [String: Any]
+        let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.intValue
+        let model = exif?["LensModel"] as? String ?? ""
+        let lens = (focal.map { "\($0)mm " } ?? "") + model
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        gyro.begin(clip: url, firstFrame: first, header: GyroHeader(
+            id: Self.phoneModel(), app: "RawLog \(version)", videoFile: url.lastPathComponent, lens: lens,
+            start: Date(), readoutMilliseconds: nil))
+    }
+
+    /// Počet zapsaných řádků, nil = gyroskop se nezapisoval.
+    private func finishGyro(_ take: Take) async -> Int? {
+        guard let first = take.gyroStart else { return nil }
+        let last = first + Double(take.lastIndex + 1) * take.settings.rate.duration.seconds
+        return await withCheckedContinuation { (done: CheckedContinuation<Int, Never>) in
+            gyro.end(lastFrame: last) { done.resume(returning: $0) }
+        }
     }
 
     private func fail(_ take: Take, _ error: Error) {
@@ -1192,10 +1229,19 @@ final class CameraEngine: NSObject, ObservableObject {
         // Řadí se podle času v názvu, klapka před ním by pořadí zpřeházela.
         clips = files.filter { $0.pathExtension == "mov" }
             .sorted { ClipName.sortKey($0.lastPathComponent) > ClipName.sortKey($1.lastPathComponent) }
+        let gyro = Set(files.filter { $0.pathExtension == GyroLog.fileExtension }
+            .map { $0.deletingPathExtension().lastPathComponent })
+        if gyro != gyroClips { gyroClips = gyro }
+    }
+
+    /// Klip a soubory, které k němu patří, třeba data gyroskopu. Sdílí se spolu.
+    func files(of clip: URL) -> [URL] {
+        gyroClips.contains(clip.deletingPathExtension().lastPathComponent) ? [clip, GyroLog.file(for: clip)] : [clip]
     }
 
     func delete(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
+        GyroLog.removeCompanions(of: url)
         savedClips.remove(url.lastPathComponent)
         ClipNotes.shared.remove(url.lastPathComponent)
         UserDefaults.standard.set(Array(savedClips), forKey: "savedClips")
@@ -1290,12 +1336,16 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private static func phoneInfo() -> [String] {
+        ["RawLog, \(stamp())", "iPhone: \(phoneModel()), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+    }
+
+    /// Označení modelu, třeba iPhone16,1.
+    static func phoneModel() -> String {
         var system = utsname()
         uname(&system)
-        let model = withUnsafeBytes(of: system.machine) { bytes in
+        return withUnsafeBytes(of: system.machine) { bytes in
             String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
-        return ["RawLog, \(stamp())", "iPhone: \(model), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
     }
 
     private static var folder: URL {

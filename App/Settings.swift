@@ -247,6 +247,13 @@ struct CameraSettings: Codable, Equatable {
         set { strengthChoice = newValue }
     }
 
+    /// Soubor .gcsv s pohybem telefonu ke každému klipu, pro stabilizaci v Gyroflow.
+    private var gyroChoice: Bool?
+    var gyro: Bool {
+        get { gyroChoice ?? false }
+        set { gyroChoice = newValue }
+    }
+
     private var slateChoice: Slate?
     var slate: Slate {
         get { slateChoice ?? Slate() }

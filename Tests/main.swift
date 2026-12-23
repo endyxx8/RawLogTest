@@ -124,5 +124,38 @@ check("vektorskop: šedá uprostřed a terčíky uvnitř", simd_length(greyPlace
 let skin = ScopeMath.chroma(SIMD3<Double>(0.645, 0.490, 0.401))
 check("vektorskop: pleť leží u své čáry", close(atan2(skin.y, skin.x) * 180 / Double.pi, ScopeMath.skinAngle, 8))
 
+// Gyroskop: hlavička pro Gyroflow, řádky v celých číslech a spojení se zrychlením
+let gyroHeader = GyroHeader(id: "iPhone16,1", app: "RawLog 3.0", videoFile: "RawLog_2026-12-20_01-34-07_AppleLog2.mov",
+                            lens: "13mm 0.5× ultra, wide", start: Date(timeIntervalSince1970: 1_800_000_000),
+                            readoutMilliseconds: nil)
+let headerText = GyroLog.header(gyroHeader)
+let headerLines = headerText.split(separator: "\n").map(String.init)
+check("gcsv: hlavička se vejde do 500 bajtů ASCII", headerText.utf8.count < 500 && headerText.allSatisfy { $0.isASCII })
+check("gcsv: začátek, osy a sloupce", headerLines.first == "GYROFLOW IMU LOG" && headerLines.contains("version,1.3")
+      && headerLines.contains("orientation,XYZ") && headerLines.last == "t,gx,gy,gz,ax,ay,az"
+      && headerLines.contains("tscale,0.000001") && headerLines.contains("gscale,0.000010"))
+check("gcsv: každý údaj hlavičky má právě dvě pole", headerLines.dropFirst().dropLast().allSatisfy {
+    $0.split(separator: ",", omittingEmptySubsequences: false).count == 2 })
+check("gcsv: objektiv bez čárky a ×", headerLines.contains("lens_info,13mm 0.5x ultra_ wide")
+      && !headerText.contains("frame_readout_time"))
+var withReadout = gyroHeader
+withReadout.readoutMilliseconds = 15.5
+check("gcsv: doba vyčtení, když je známá", GyroLog.header(withReadout).contains("frame_readout_time,15.500\nframe_readout_direction,0"))
+let oneRow = GyroLog.row(MotionSample(time: 0.0123456, rotation: SIMD3(0.1, -0.2, 0.00001), acceleration: SIMD3(1, 0, -0.5)))
+check("gcsv: řádek", oneRow == "12346,10000,-20000,1,10000,0,-5000\n")
+let merged = GyroLog.merge(gyro: [(time: 9.995, value: SIMD3<Double>(1, 0, 0)), (time: 10.005, value: SIMD3<Double>(0, 1, 0))],
+                           accel: [(time: 9.99, value: SIMD3<Double>(-1, 0, 0)), (time: 10.01, value: SIMD3<Double>(-1, 0.2, 0))],
+                           start: 10)
+let mergedTimes = merged.map { $0.time }
+check("gcsv: čas od prvního snímku", mergedTimes.count == 2 && close(mergedTimes[0], -0.005, 1e-12)
+      && close(mergedTimes[1], 0.005, 1e-12))
+let mergedAccel: [SIMD3<Double>] = merged.map { $0.acceleration }
+check("gcsv: zrychlení dopočítané a otočené", mergedAccel.count == 2 && close(mergedAccel[0].x, 1, 1e-12)
+      && close(mergedAccel[0].y, -0.05, 1e-12) && close(mergedAccel[1].y, -0.15, 1e-12))
+check("gcsv: gyroskop beze změny", merged.count == 2 && merged[1].rotation == SIMD3<Double>(0, 1, 0))
+check("gcsv: rezerva před a po klipu", GyroLog.keeps(9.8, start: 10, end: nil) && !GyroLog.keeps(9.6, start: 10, end: nil)
+      && GyroLog.keeps(20.2, start: 10, end: 20) && !GyroLog.keeps(20.4, start: 10, end: 20))
+check("gcsv: soubor vedle klipu", GyroLog.file(for: URL(fileURLWithPath: "/tmp/a/RawLog_1.mov")).path == "/tmp/a/RawLog_1.gcsv")
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

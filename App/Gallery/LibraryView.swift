@@ -40,7 +40,7 @@ struct LibraryView: View {
                         }
                             .swipeActions {
                                 Button("Smazat", role: .destructive) { deleting = url }
-                                ShareLink(item: url).tint(.blue)
+                                ShareLink(items: engine.files(of: url)).tint(.blue)
                             }
                             .swipeActions(edge: .leading) {
                                 Button("Poznámka") { describing = PlayableClip(url: url) }.tint(.orange)
@@ -57,7 +57,7 @@ struct LibraryView: View {
                                         engine.saveToPhotos([url])
                                     }
                                 }
-                                ShareLink(item: url)
+                                ShareLink(items: engine.files(of: url))
                                 Button("Smazat", systemImage: "trash", role: .destructive) { deleting = url }
                             }
                     }
