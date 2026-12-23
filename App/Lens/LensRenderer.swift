@@ -94,6 +94,10 @@ final class LensRenderer {
     private var lastDepth: Plane?
     private var lastGray: CVPixelBuffer?
     private var puller = FocusPuller()
+    #if targetEnvironment(simulator)
+    /// Pro zkoušku: co vyšlo z výpočtu pohybu u posledních snímků.
+    static var motionNotes: [String] = []
+    #endif
     private var lastFar: Float?
     private var lastScale: Double?
     private var lastPeak: Float?
@@ -322,7 +326,7 @@ final class LensRenderer {
                         next: LensNeighbor?) throws -> MTLTexture? {
         let turned = origin.turns % 2 == 1, tall = Double(origin.height) / origin.squeeze
         let across = turned ? tall : Double(origin.width), down = turned ? Double(origin.width) : tall
-        let scale = min((quality == .full ? 1008 : 504) / max(across, down), 1)
+        let scale = min(504 / max(across, down), 1)
         let w = max(Int(across * scale / 4) * 4, 16), h = max(Int(down * scale / 4) * 4, 16)
 
         func gray(_ source: MTLTexture) throws -> CVPixelBuffer {
@@ -340,25 +344,32 @@ final class LensRenderer {
         let old = lastMotion
         lastMotion = (now, time)
 
+        let mine = LensEye.bytes(now)
         typealias Side = (flow: (x: [Float], y: [Float]), gray: CVPixelBuffer, gap: Double)
         var sides: [Side] = []
         if let old, CVPixelBufferGetWidth(old.gray) == w, CVPixelBufferGetHeight(old.gray) == h {
             let gap = (old.time - time) * fps
-            if gap < -0.5, gap > -4.5, let flow = LensEye.flow(from: old.gray, to: now) { sides.append((flow, old.gray, gap)) }
+            if gap < -0.5, gap > -4.5, let flow = FlowMath.flow(now: mine, old: LensEye.bytes(old.gray), width: w, height: h) {
+                sides.append((flow, old.gray, gap))
+            }
         }
         if let next {
             let gap = (next.time - time) * fps
             var keep: [CVMetalTexture] = []
             if abs(gap) > 0.5, abs(gap) < 4.5, let source = wrap(next.image, 0, .r16Unorm, .shaderRead, &keep) {
                 let other = try gray(source)
-                if let flow = LensEye.flow(from: other, to: now) { sides.append((flow, other, gap)) }
+                if let flow = FlowMath.flow(now: mine, old: LensEye.bytes(other), width: w, height: h) { sides.append((flow, other, gap)) }
             }
             withExtendedLifetime(keep) {}
         }
+        #if targetEnvironment(simulator)
+        let longest = sides.map { side in zip(side.flow.x, side.flow.y).map { hypotf($0 * Float(w), $1 * Float(h)) }.max() ?? 0 }
+        Self.motionNotes.append("pohyb \(String(format: "%.3f", time)) s: jas \(mine.reduce(0) { $0 + Int($1) } / max(mine.count, 1)), sousedů \(sides.count), nejdelší posun \(longest)")
+        #endif
         guard let first = sides.first else { return nil }
         var field = ShutterMath.field(first.flow, width: w, height: h, gap: first.gap)
         if sides.count > 1 {
-            let second = sides[1], mine = LensEye.bytes(now)
+            let second = sides[1]
             field = ShutterMath.join(
                 field, ShutterMath.mismatch(mine, LensEye.bytes(first.gray), first.flow, width: w, height: h),
                 ShutterMath.field(second.flow, width: w, height: h, gap: second.gap),

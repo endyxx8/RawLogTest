@@ -104,6 +104,7 @@ enum DemoLens {
             $0.depth = false
             $0.shutter = 180
         }
+        lines += LensRenderer.motionNotes
         await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
         await job("film", seconds: 0.04, film: .mm35) {
             $0.depth = false

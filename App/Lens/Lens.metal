@@ -842,9 +842,11 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
         float3 twin = float3(0.0f);
         for (int n = -3; n <= 3; n++) {
             float k = (4.0f - abs(float(n))) / 16.0f;
-            twin += k * streak.sample(lensSmooth, other + float2(0.0f, float(n) * 0.006f), level(0.0f)).xyz;
+            twin += k * streak.sample(lensSmooth, other + float2(0.0f, float(n) * 0.0035f), level(0.0f)).xyz;
         }
-        color += twin * float3(0.45f, 1.25f, 1.0f) * p.streak.w * min(p.flare.x * 22.0f, 0.6f);
+        // Víc světel nad sebou se nesečte do souvislého pásu, odraz zůstane slabší než pruh sám.
+        twin *= p.streak.w * min(p.flare.x * 7.0f, 0.2f);
+        color += twin * float3(0.55f, 1.15f, 1.0f) / (1.0f + 2.0f * max(twin.x, max(twin.y, twin.z)));
     }
     if (p.flare.x > 0.0f) { color += ghosts.sample(lensSmooth, uv, level(0.0f)).xyz * p.flare.x; }
     if (p.flare.y > 0.0f) {

@@ -505,6 +505,34 @@ _ = puller.follow(1.02, time: 0.6, sure: false)
 for i in 15...80 { _ = puller.follow(3, time: Double(i) / 24, sure: false) }
 check("ostřič: co zůstane, na to přeostří", abs((puller.value ?? 0) - 3) < 0.8)
 
+// Vlastní výpočet pohybu: švih celé kamery a předmět, který jde přes stojící obraz
+func texture(_ x: Double, _ y: Double) -> Double {
+    128 + 40 * sin(x * 0.21 + 2 * sin(y * 0.047)) + 35 * sin(y * 0.17 + 1.7 * sin(x * 0.061)) + 25 * sin((x + y) * 0.093)
+}
+func scene(_ width: Int, _ height: Int, _ color: (Int, Int) -> Double) -> [UInt8] {
+    (0..<width * height).map { UInt8(min(max(color($0 % width, $0 / width), 0), 255)) }
+}
+let still = scene(252, 140) { texture(Double($0), Double($1)) }
+let panned = scene(252, 140) { texture(Double($0) + 23, Double($1) - 4) }
+let panFlow = FlowMath.flow(now: panned, old: still, width: 252, height: 140)
+func share(_ flow: FlowMath.Flow?, _ rows: Range<Int>, _ columns: Range<Int>, near goal: (Float, Float)) -> Double {
+    guard let flow else { return 0 }
+    var good = 0
+    for j in rows { for i in columns where hypotf(flow.x[j * 252 + i] * 252 - goal.0, flow.y[j * 252 + i] * 140 - goal.1) < 0.7 { good += 1 } }
+    return Double(good) / Double(rows.count * columns.count)
+}
+check("pohyb: švih kamery", share(panFlow, 15..<125, 30..<220, near: (23, -4)) > 0.95)
+func block(_ left: Int) -> [UInt8] {
+    scene(252, 140) { x, y in
+        x >= left && x < left + 60 && y >= 40 && y < 100 ? texture(Double(x - left) * 1.3 + 300, Double(y) * 1.2 + 90) : texture(Double(x), Double(y))
+    }
+}
+let blockStart = Date()
+let blockFlow = FlowMath.flow(now: block(92), old: block(83), width: 252, height: 140)
+print("pohyb za \(Int(Date().timeIntervalSince(blockStart) * 1000)) ms")
+check("pohyb: předmět se hýbe", share(blockFlow, 48..<92, 102..<142, near: (-9, 0)) > 0.9)
+check("pohyb: pozadí stojí", share(blockFlow, 10..<130, 175..<240, near: (0, 0)) > 0.95)
+
 // Korekce klipu
 var warmer = ClipGrade()
 check("korekce: neutrální nic nemění", (0..<20).allSatisfy {

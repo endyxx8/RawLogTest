@@ -136,6 +136,14 @@ enum LensEye {
 
     /// Odkud se každý bod oproti minulému snímku posunul, v podílu rozměru obrazu. nil = nejde určit.
     static func flow(from old: CVPixelBuffer, to new: CVPixelBuffer) -> (x: [Float], y: [Float])? {
+        if let made = systemFlow(from: old, to: new) { return made }
+        // Systémový výpočet umí selhat, například v simulátoru. Vlastní běží všude.
+        let w = CVPixelBufferGetWidth(new), h = CVPixelBufferGetHeight(new)
+        guard CVPixelBufferGetWidth(old) == w, CVPixelBufferGetHeight(old) == h else { return nil }
+        return FlowMath.flow(now: bytes(new), old: bytes(old), width: w, height: h)
+    }
+
+    private static func systemFlow(from old: CVPixelBuffer, to new: CVPixelBuffer) -> (x: [Float], y: [Float])? {
         let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: old)
         request.computationAccuracy = .medium
         request.outputPixelFormat = kCVPixelFormatType_TwoComponent32Float
