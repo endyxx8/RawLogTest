@@ -418,9 +418,10 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
     float spacing = (far + 0.5f) / rings;
     float detail = max(log2(spacing * mix(0.85f, 1.4f, smoothstep(1.0f, 2.0f, spacing))), 0.0f);
     float2 place = (at - 0.5f * size) / (0.5f * length(size));
-    float4 sum = float4(0.0f), over = float4(0.0f);
-    float3 weightSum = float3(0.0f), nearSum = float3(0.0f);
-    float total = 0.0f, nearTotal = 0.0f;
+    float4 sum = float4(0.0f), over = float4(0.0f), behind = float4(0.0f);
+    float3 weightSum = float3(0.0f), nearSum = float3(0.0f), behindSum = float3(0.0f);
+    float total = 0.0f, nearTotal = 0.0f, inside = 0.0f, insideFar = 0.0f;
+    float ownSize = max(abs(own), 0.5f);
     float blades = p.blur.z;
 
     for (float ring = 0.0f; ring <= rings; ring += 1.0f) {
@@ -431,7 +432,6 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
             float2 q = (at + unit * ring * spacing * p.shape.xy) / size;
             float r = radius.sample(lensSmooth, q, level(0.0f)).x * p.blur.x;
             float size1 = abs(r);
-            if (r > own) { size1 = min(size1, max(abs(own), 0.0f)); } // co je dál, přes bližší nepřeteče
             float R = max(size1, 0.5f), d = ring * spacing;
             if (blades > 0.5f) { // lamely clony, hrany mírně zaoblené
                 float sector = 6.2831853f / blades, inner = fmod(angle + 0.3f, sector) - 0.5f * sector;
@@ -442,7 +442,9 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
             // Barvy lámou různě: za rovinou má kotouček zelený okraj, před ní fialový.
             float shift = p.light.y * 0.035f * sign(r);
             float3 k = clamp((R * float3(1.0f - shift, 1.0f + shift, 1.0f - shift) + 0.5f * soft - d) / soft, 0.0f, 1.0f);
-            if (k.y + k.x <= 0.0f) { continue; }
+            // Kolik vlastního kotoučku vidí za hranu bližší věci, tolik je tu vidět vzdálenější vrstva.
+            float mine = clamp((ownSize + 0.5f * soft - d) / soft, 0.0f, 1.0f) * (ring < 0.5f ? 0.75f : 1.0f);
+            if (k.y + k.x + mine <= 0.0f) { continue; }
             if (p.shape.z > 0.0f && R > 1.0f) { // tubus objektivu ořízne kotoučky na krajích do kočičího oka
                 float2 e = unit * (d / R) * (r > 0.0f ? 1.0f : -1.0f) + place * p.shape.z;
                 k *= clamp((1.0f - length(e)) * R / soft + 0.5f, 0.0f, 1.0f);
@@ -459,15 +461,24 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
                 nearSum += c.a * wk * closer;
                 nearTotal += wk.y * closer;
             }
-            sum += float4(c.xyz * wk, c.a * wk.y) * (1.0f - closer);
-            weightSum += c.a * wk * (1.0f - closer);
+            float beyond = clamp((r - own - 1.5f) / 1.5f, 0.0f, 1.0f);
+            inside += mine * c.a;
+            insideFar += mine * c.a * beyond;
+            behind += float4(c.xyz * wk, c.a * wk.y) * beyond;
+            behindSum += c.a * wk * beyond;
+            float same = 1.0f - max(closer, beyond);
+            sum += float4(c.xyz * wk, c.a * wk.y) * same;
+            weightSum += c.a * wk * same;
         }
     }
     // Rozmazaná bližší věc zakryje vzdálenější podle toho, kolik jejích kotoučků sem dopadlo.
     float cover = clamp(nearTotal * spacing * spacing / 3.14159265f, 0.0f, 1.0f);
     float3 base = sum.xyz / max(weightSum, 1e-6f), close = over.xyz / max(nearSum, 1e-6f);
-    if (sum.a <= 1e-6f) { cover = over.a > 1e-6f ? 1.0f : 0.0f; }
-    float a = total > 0.0f ? clamp((sum.a + over.a) / total, 0.0f, 1.0f) : 0.0f;
+    float open = behind.a > 1e-6f ? clamp(insideFar / max(inside, 1e-6f), 0.0f, 1.0f) : 0.0f;
+    if (sum.a <= 1e-6f) { open = 1.0f; }
+    base = mix(base, behind.xyz / max(behindSum, 1e-6f), open);
+    if (sum.a + behind.a <= 1e-6f) { cover = over.a > 1e-6f ? 1.0f : 0.0f; }
+    float a = total > 0.0f ? clamp((sum.a + behind.a + over.a) / total, 0.0f, 1.0f) : 0.0f;
     out.write(float4(mix(base, close, cover) * a, a), gid);
 }
 
