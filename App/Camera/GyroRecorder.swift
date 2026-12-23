@@ -97,6 +97,8 @@ final class GyroRecorder {
             }
         }
         if manager.isAccelerometerAvailable {
+            // Kamera si ho mohla pustit sama jen pro držení telefonu, takové měření vzorky neposílá.
+            manager.stopAccelerometerUpdates()
             manager.accelerometerUpdateInterval = 1 / Self.rate
             manager.startAccelerometerUpdates(to: callbacks) { [weak self] data, _ in
                 guard let self, let data else { return }
