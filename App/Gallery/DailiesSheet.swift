@@ -35,7 +35,12 @@ final class DailiesModel: ObservableObject {
                     // Šedý log se na denní práce nehodí.
                     if options.look == .log { options.look = .rec709 }
                     options.take(note)
-                    if !setup.lens { options.lens = nil } else if note.lens?.isWide == true { options.aspect = .scope }
+                    if !setup.lens {
+                        options.lens = nil
+                    } else if note.lens?.isWide == true {
+                        let clip = try await ClipSource.load(url)
+                        if clip.uprightWidth > clip.uprightHeight { options.aspect = .scope }
+                    }
                     if setup.burnIn {
                         let clip = try await ClipSource.load(url)
                         options.burnIn = BurnIn(name: url.lastPathComponent, note: note, fps: clip.fps)
