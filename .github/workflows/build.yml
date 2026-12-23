@@ -76,7 +76,7 @@ jobs:
     # Zkouška samotného objektivu nepotřebuje IPA.
     needs: ipa
     runs-on: ${{ inputs.mac || 'macos-26' }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Nástroje

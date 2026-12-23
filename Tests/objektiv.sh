@@ -23,7 +23,8 @@ mkdir -p "$DATA/Documents"
 cp Tests/objektiv/*.mov "$DATA/Documents/"
 
 xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo objektiv > /dev/null
-for _ in $(seq 420); do grep -q "KONEC ZKOUŠKY" "$DATA/Documents/objektiv.txt" 2>/dev/null && break; sleep 1; done
+# Mac s Intelem počítá sítě pomaleji.
+for _ in $(seq 1500); do grep -q "KONEC ZKOUŠKY" "$DATA/Documents/objektiv.txt" 2>/dev/null && break; sleep 1; done
 cat "$DATA/Documents/objektiv.txt" || true
 cp "$DATA/Documents/objektiv.txt" "$DATA"/Documents/vysledky/* shots/ || true
 
