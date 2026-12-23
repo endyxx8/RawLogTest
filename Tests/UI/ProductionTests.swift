@@ -33,7 +33,7 @@ final class ProductionTests: XCTestCase {
         field.tap()
         field.typeText("12A/3 celek, Petr vchazi\n")
         XCTAssertTrue(app.buttons["Točit záběr 12A/3"].waitForExistence(timeout: 3), "záběr se nepřidal")
-        if !field.hasFocus { field.tap() }
+        field.tap()
         field.typeText("detail ruky\n")
         XCTAssertTrue(app.buttons["Točit záběr 12A/4"].waitForExistence(timeout: 3), "druhý záběr nemá další číslo")
         photo("projekt")
