@@ -461,7 +461,7 @@ final class LensRenderer {
 
         // Síť zná jen poměry. Skutečné měřítko dá velikost obličeje, nebo vzdálenost zadaná ručně.
         var scale = lastScale
-        let share = Double(max(to.value - far, 0.02))
+        let share = Double(max((plan.share < 1 ? to.value : value) - far, 0.02))
         if let distance = settings.distance {
             scale = share * distance
         } else if let face = to.face ?? faces.max(by: { $0.width < $1.width }) {
