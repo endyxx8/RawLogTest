@@ -15,6 +15,8 @@ struct DevelopParams {
     float4 corners;  // x, y, z = zesvětlení rohů v EV pro r^2, r^4, r^6
     float4 noise;    // rozptyl šumu = x * jas + y; z = odmocnina z y
     float4 bias;     // o kolik průměrování šumu posune jas jednotlivých barev
+    float4 tintRed;  // x, y, z = o kolik EV víc než zelená se zesvětlí červená, pro r^2, r^4, r^6
+    float4 tintBlue; // totéž pro modrou
 };
 
 static inline float load(texture2d<uint, access::read> raw, constant DevelopParams &p, int x, int y) {
@@ -97,6 +99,17 @@ static inline float cornerGain(constant DevelopParams &p, uint2 gid, float size)
     return exp2(r2 * (p.corners.x + r2 * (p.corners.y + r2 * p.corners.z)));
 }
 
+// Barevný posun v rozích z kalibrace objektivu. Vrací násobky R, G, B vůči zelené.
+// U přepálených míst se nepoužije, jinak by zbarvila čistou bílou.
+static inline float3 cornerTint(float3 camera, constant DevelopParams &p, uint2 gid, float size) {
+    float2 place = float2(p.geometry.xy) + (float2(gid) + 0.5f) * size - p.sensor.xy;
+    float r2 = dot(place, place) * p.sensor.z;
+    float red = exp2(r2 * (p.tintRed.x + r2 * (p.tintRed.y + r2 * p.tintRed.z)));
+    float blue = exp2(r2 * (p.tintBlue.x + r2 * (p.tintBlue.y + r2 * p.tintBlue.z)));
+    float clipped = smoothstep(0.85f * p.sensor.w, 0.97f * p.sensor.w, max(camera.x, max(camera.y, camera.z)));
+    return camera * mix(float3(red, 1.0f, blue), float3(1.0f), clipped);
+}
+
 static inline float3 toTarget(float3 camera, constant DevelopParams &p, float corner) {
     float3 linear = float3(dot(p.row0.xyz, camera), dot(p.row1.xyz, camera), dot(p.row2.xyz, camera));
     return linear * (p.row0.w * corner);
@@ -114,7 +127,8 @@ kernel void developRaw(texture2d<uint, access::read> raw [[texture(0)]],
                        uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
     float corner = cornerGain(p, gid, float(p.layout.z));
-    float3 linear = toTarget(readCamera(raw, p, gid), p, corner);
+    float3 camera = cornerTint(readCamera(raw, p, gid), p, gid, float(p.layout.z));
+    float3 linear = toTarget(camera, p, corner);
     out.write(float4(encodeLog(linear), min(1.0f / corner, 1.0f)), gid);
 }
 
@@ -324,6 +338,7 @@ kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
     // Nejjemnější kresbu skládají samotná zrna, proto není všude stejně ostrá.
     float breakup = 1.0f + g.color.z * small.y;
     float3 camera = evenNoiseInverse(joinColor(withoutNoise(fine, coarse, clean, g, gid, breakup)), p);
+    camera = cornerTint(camera, p, gid, float(p.layout.z));
     float3 linear = toTarget(camera, p, corner);
     if (textured) {
         // Světlo odražené od podložky filmu se vrací hlavně do červené vrstvy, slabě se rozlije i do okolí.

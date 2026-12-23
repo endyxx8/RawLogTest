@@ -38,8 +38,10 @@ private struct Recipe {
     var film = FilmTexture.off
     var denoise = false
     var fixCorners = false
-    /// Korekce rohů je změřená jen pro hlavní objektiv.
+    /// Vestavěná korekce rohů je změřená jen pro hlavní objektiv.
     var mainLens = false
+    /// Vlastní kalibrace objektivu, má přednost před vestavěnou.
+    var falloff: LensFalloff?
 }
 
 final class CameraEngine: NSObject, ObservableObject {
@@ -94,6 +96,9 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var audioClipped = false
     /// Právě se měří šedá karta.
     @Published private(set) var measuringGrey = false
+    /// Kalibrace rohů pro objektiv, který je zrovna nasazený. Nil = vestavěná nebo žádná.
+    @Published private(set) var lensFalloff: LensFalloff?
+    @Published private(set) var calibratingLens = false
     @Published private(set) var freeMinutes: Int?
     @Published private(set) var thermal = ProcessInfo.ThermalState.nominal
     @Published private(set) var message: String?
@@ -120,6 +125,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var processor: RawProcessor?
     private let probe = SensorProbe()
     private let greyMeter = GreyMeter()
+    private let lensMeter = LensMeter()
     private var recipe = Recipe()
     private var take: Take?
     private var lastFrameTime = 0.0
@@ -315,8 +321,11 @@ final class CameraEngine: NSObject, ObservableObject {
         #else
         let mainLens = lens?.device.deviceType == .builtInWideAngleCamera
         #endif
+        let falloff = LensFalloffStore.load(lensKey)
+        if falloff != lensFalloff { lensFalloff = falloff }
         let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.film,
-                          denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens)
+                          denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens,
+                          falloff: falloff)
         work.async { self.recipe = next }
         monitor.settings = settings
         scopes.kind = settings.scope
@@ -554,6 +563,58 @@ final class CameraEngine: NSObject, ObservableObject {
             text += String(format: ". Je o %.1f EV tmavší, přidej světlo nebo prodluž závěrku", -left)
         }
         return text
+    }
+
+    // MARK: Kalibrace objektivu
+
+    /// Kalibrace patří objektivu v konkrétním modelu telefonu.
+    var lensKey: String {
+        #if targetEnvironment(simulator)
+        return "\(Self.phoneModel()) demo"
+        #else
+        return "\(Self.phoneModel()) \(lens?.id ?? "")"
+        #endif
+    }
+
+    /// Jestli se rohy srovnávají: vlastní kalibrací, nebo vestavěným měřením hlavního objektivu.
+    var cornersKnown: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return lensFalloff != nil || lens?.device.deviceType == .builtInWideAngleCamera
+        #endif
+    }
+
+    /// Změří bílou plochu a uloží kalibraci. Nil = měření přerušil záznam nebo změna objektivu.
+    @MainActor func calibrateLens() async -> FalloffResult? {
+        guard phase == .ready, !isRecording, !isSaving, !calibratingLens else { return nil }
+        calibratingLens = true
+        defer { calibratingLens = false }
+        needsRawMonitor()
+        let startLens = lens, key = lensKey
+        let measured = await withCheckedContinuation { (done: CheckedContinuation<(FalloffGrid?, Int), Never>) in
+            work.async {
+                let id = self.lensMeter.start(frames: 20) { grid, count in done.resume(returning: (grid, count)) }
+                self.work.asyncAfter(deadline: .now() + 8) { self.lensMeter.giveUp(id) }
+            }
+        }
+        guard phase == .ready, !isRecording, lens == startLens else { return nil }
+        guard let grid = measured.0, measured.1 >= 6 else {
+            return FalloffResult(problem: "Z kamery nechodí RAW snímky, zkus to znovu")
+        }
+        let frames = measured.1
+        let result = await Task.detached(priority: .userInitiated) { FalloffFit.fit(grid, frames: frames) }.value
+        if let falloff = result.falloff {
+            LensFalloffStore.save(falloff, for: key)
+            if !settings.fixCorners { settings.fixCorners = true }
+            pushRecipe()
+        }
+        return result
+    }
+
+    func resetLensFalloff() {
+        LensFalloffStore.save(nil, for: lensKey)
+        pushRecipe()
     }
 
     /// Průměr ze čtyř nových snímků, nil = nepřišly do pěti vteřin.
@@ -952,6 +1013,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
         var info = RawMetadata.parse(frame.metadata)
         greyMeter.look(at: frame, info: info, saturation: probe.saturation)
+        lensMeter.look(at: frame, info: info, saturation: probe.saturation)
         if case .manual(let kelvin, let tint) = recipe.white,
            let neutral = ColorScience.neutral(kelvin: kelvin, tint: tint, info: info) {
             info.neutral = neutral
@@ -985,9 +1047,10 @@ final class CameraEngine: NSObject, ObservableObject {
         probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
         // Při záznamu platí nastavení z jeho začátku.
         let corners = take?.settings.fixCorners ?? recipe.fixCorners
-        let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise, corners: corners && recipe.mainLens,
+        let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise,
+                             corners: corners && (recipe.mainLens || recipe.falloff != nil),
                              denoise: take?.settings.denoise ?? recipe.denoise,
-                             film: take?.settings.film ?? recipe.film)
+                             film: take?.settings.film ?? recipe.film, falloff: recipe.falloff)
 
         guard gpuSlots.wait(timeout: .now()) == .success else { // dopočítá se jako vynechaný
             take?.busyGPU += 1

@@ -192,5 +192,66 @@ check("ostření: sekvence pokračuje i od vyřazené značky", FocusSequence.ne
       && FocusSequence.next(after: .b, in: []) == nil)
 check("ostření: název značky", FocusStyle(name: " Okno ").title(.c) == "C Okno" && FocusStyle().title(.b) == "B")
 
+// Kalibrace objektivu: bílá zeď s přechodem světla, osou mimo střed, šumem a jednou skvrnou
+var seed: UInt64 = 12345
+func gaussian() -> Double {
+    func uniform() -> Double {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return (Double(seed >> 11) + 0.5) / Double(UInt64(1) << 53)
+    }
+    return (-2 * log(uniform())).squareRoot() * cos(2 * Double.pi * uniform())
+}
+let truthFalloff = LensFalloff(red: SIMD3(4.2, -3.4, 1.3), green: LensFalloff.curve, blue: SIMD3(3.5, -2.9, 1.1),
+                               center: SIMD2(0.03, -0.02))
+func wallGrid(noise: Double, level: Double = 0.3, spot: Bool = true) -> FalloffGrid {
+    var grid = FalloffGrid(columns: 48, rows: 36, width: 4032, height: 3024, values: [], clipped: 0)
+    for row in 0..<grid.rows {
+        for column in 0..<grid.columns {
+            let p = grid.place(column, row)
+            let d = p - truthFalloff.center
+            let dark = truthFalloff.ev(r2: d.x * d.x + d.y * d.y)
+            let light = log2(level) + 0.15 * p.x - 0.10 * p.y
+            var v = SIMD3<Double>()
+            for c in 0..<3 { v[c] = exp2(light - dark[c] + noise * gaussian()) }
+            if spot && row == 10 && column == 30 { v *= 0.7 } // skvrna na zdi
+            grid.values.append(v)
+        }
+    }
+    return grid
+}
+let fitted = FalloffFit.fit(wallGrid(noise: 0.004), frames: 20)
+check("kalibrace: hladká zeď projde", fitted.problem == nil && fitted.falloff != nil)
+if let found = fitted.falloff {
+    check("kalibrace: osa mimo střed", simd_length(found.center - truthFalloff.center) < 0.01)
+    var worst = 0.0
+    let grid = wallGrid(noise: 0, spot: false)
+    for row in 0..<grid.rows {
+        for column in 0..<grid.columns {
+            let p = grid.place(column, row)
+            let a = p - found.center, b = p - truthFalloff.center
+            let e = found.ev(r2: simd_dot(a, a)) - truthFalloff.ev(r2: simd_dot(b, b))
+            worst = max(worst, simd_reduce_max(simd_abs(e)))
+        }
+    }
+    check("kalibrace: oprava sedí do 0,02 EV v každém místě a barvě (\(worst))", worst < 0.02)
+    check("kalibrace: přechod světla se zahodí", close(fitted.lighting, 2 * (0.15 * 0.15 + 0.10 * 0.10).squareRoot(), 0.02))
+    check("kalibrace: rohy před a po", fitted.cornerBefore > 1.5 && abs(fitted.cornerAfter) < 0.01
+          && fitted.colorBefore.x < -0.1 && fitted.colorBefore.y > 0.1 && abs(fitted.colorAfter.x) < 0.01)
+}
+var clippedWall = wallGrid(noise: 0.004)
+clippedWall.clipped = 0.01
+check("kalibrace: přepálená plocha", FalloffFit.fit(clippedWall, frames: 20).problem == FalloffFit.tooBright)
+check("kalibrace: tmavá plocha", FalloffFit.fit(wallGrid(noise: 0.004, level: 0.01), frames: 20).problem == FalloffFit.tooDark)
+check("kalibrace: hrubá plocha", FalloffFit.fit(wallGrid(noise: 0.08), frames: 20).problem == FalloffFit.notSmooth)
+var brighterWall = wallGrid(noise: 0, spot: false)
+brighterWall.values = brighterWall.values.map { $0 * 1.3 }
+let plainWall = wallGrid(noise: 0, spot: false)
+if let twice = FalloffGrid.average([plainWall, brighterWall]) {
+    let ratio = twice.values[100].y / twice.values[900].y, wanted = plainWall.values[100].y / plainWall.values[900].y
+    check("kalibrace: průměr snímků s cuknutím expozice", abs(ratio - wanted) < 1e-9)
+} else {
+    check("kalibrace: průměr snímků", false)
+}
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

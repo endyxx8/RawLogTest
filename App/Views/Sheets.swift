@@ -5,6 +5,7 @@ struct SettingsView: View {
     @ObservedObject var engine: CameraEngine
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
+    @State private var calibrating = LensCalibrationView.opensAtStart
 
     var body: some View {
         NavigationStack {
@@ -39,10 +40,14 @@ struct SettingsView: View {
                     }
                     Toggle("Jemné odšumění", isOn: $engine.settings.denoise)
                     Toggle("Vyrovnat tmavé rohy", isOn: $engine.settings.fixCorners)
+                    Button { calibrating = true } label: {
+                        LabeledContent("Kalibrace objektivu", value: engine.lensFalloff == nil ? "Nezměřeno" : "Změřeno")
+                    }
+                    .foregroundStyle(.primary)
                 } header: {
                     Text("Obraz")
                 } footer: {
-                    Text("8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru a ze světla v obrazu. Profil také rozpije silná světla a zvedne černou, barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde. Rohy zatím umí srovnat jen objektiv 1×.")
+                    Text("8mm má nejhrubší zrno a nejměkčí kresbu, 70mm nejjemnější. Zrno vychází ze skutečného šumu senzoru a ze světla v obrazu. Profil také rozpije silná světla a zvedne černou, barvy zůstanou v logu. Zapisuje se přímo do záznamu a zpátky odstranit nejde. Rohy objektivu 1× srovná vestavěné měření, každý objektiv jde i zkalibrovat podle bílé zdi.")
                 }
                 Section("Při záznamu") {
                     Toggle("Nahrávat zvuk", isOn: $engine.settings.recordAudio)
@@ -79,6 +84,9 @@ struct SettingsView: View {
             }
             .navigationTitle("Nastavení")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $calibrating) {
+                LensCalibrationView(engine: engine, measuresAtOnce: LensCalibrationView.opensAtStart)
+            }
             .toolbar { Button("Hotovo") { dismiss() } }
             .fileImporter(isPresented: $importing,
                           allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
