@@ -189,6 +189,15 @@ enum DemoScript {
             // Náhled se roztáhne, klip zůstane stažený a dostane poměr pixelu.
             s.squeeze = name.hasPrefix("portrait") ? .x155 : .x200
             s.gyro = name.hasPrefix("record")
+        case "landscape-zones", "portrait-zones":
+            s.falseColor = true
+            s.zones = true
+            s.guide = false
+        case "landscape-calibration", "portrait-calibration":
+            s.guide = false
+            s.grid = false
+            s.fixCorners = false // zeď je vidět i s tmavými rohy, kalibrace je pak zapne
+            LensFalloffStore.save(nil, for: engine.lensKey)
         case "crash":
             s.gyro = true // data gyroskopu musí pád přežít s klipem
         default: break

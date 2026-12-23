@@ -137,6 +137,9 @@ struct CameraScreen: View {
                 PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered,
                                squeeze: CGFloat(squeeze.factor))
                     .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
+                    .modifier(SpotMeterGesture(spot: engine.spot, enabled: panel == nil && !showsCamera,
+                                               width: width, height: height, quarterTurns: engine.quarterTurns,
+                                               loupe: engine.loupe))
                 Group {
                     // Zůstává i v čistém režimu, stejně jako mřížka a výřez.
                     if ghost.on { GhostOverlay(engine: engine, ghost: ghost, width: width, height: height) }
@@ -179,6 +182,11 @@ struct CameraScreen: View {
                 }
             }
             .overlay(alignment: .bottomLeading) { if !clean && panel == nil { cornerButtons(tall: upright).padding(8) } }
+            .overlay(alignment: .trailing) {
+                if engine.settings.falseColor && !clean && !showsCamera {
+                    ExposureLegend(zones: engine.settings.zones).padding(8)
+                }
+            }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
             .overlay(alignment: .bottom) { openPanel }
             .overlay { phaseCover }
@@ -238,7 +246,7 @@ struct CameraScreen: View {
     @ViewBuilder private var infoBadges: some View {
         if engine.settings.guide { Badge(guideText) }
         if engine.loupe { Badge("Lupa 3×", color: .accent) }
-        if engine.settings.falseColor { Badge("False color", color: .accent) }
+        if engine.settings.falseColor { Badge(engine.settings.zones ? "EV zóny" : "False color", color: .accent) }
         if engine.settings.squeeze.isOn { Badge("Nasazený anamorfot \(engine.settings.squeeze.rawValue)") }
         if let warning = engine.speedWarning { Badge(warning, color: .orange) }
     }
@@ -261,7 +269,7 @@ struct CameraScreen: View {
     private func tapFocus(_ point: CGPoint, width: Double, height: Double) {
         // S otevřenou lištou první klepnutí jen zavírá, ať se omylem nepřeostří.
         guard panel == nil else { return closePanel() }
-        guard engine.phase == .ready else { return }
+        guard engine.phase == .ready, !engine.spot.holding else { return }
         let u = point.x / width, v = point.y / height
         let turned: CGPoint
         switch engine.quarterTurns {

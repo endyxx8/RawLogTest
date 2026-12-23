@@ -254,6 +254,13 @@ struct CameraSettings: Codable, Equatable {
         set { gyroChoice = newValue }
     }
 
+    /// False color jako EV zóny: barva na každou clonu. Platí jen se zapnutým `falseColor`.
+    private var zonesChoice: Bool?
+    var zones: Bool {
+        get { zonesChoice ?? false }
+        set { zonesChoice = newValue }
+    }
+
     /// Skutečný nástavec na objektivu. Mění jen náhled a značku v souboru, ne pixely.
     private var squeezeChoice: AnamorphicSqueeze?
     var squeeze: AnamorphicSqueeze {

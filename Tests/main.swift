@@ -253,5 +253,39 @@ if let twice = FalloffGrid.average([plainWall, brighterWall]) {
     check("kalibrace: průměr snímků", false)
 }
 
+// EV zóny a bodové měření
+check("zóny: třináct barev, uprostřed šedá", ExposureZones.palette.count == 13
+      && ExposureZones.color(0) == SIMD3<Double>(0.50, 0.50, 0.50))
+check("zóny: hranice po půl clony", ExposureZones.zone(luminance: 0.18, exposure: 0.18, clip: 4) == 0
+      && ExposureZones.zone(luminance: 0.18 * exp2(2.4), exposure: 0.1, clip: 4) == 2
+      && ExposureZones.zone(luminance: 0.18 * exp2(2.6), exposure: 0.1, clip: 4) == 3
+      && ExposureZones.zone(luminance: 0.18 * exp2(-2.6), exposure: 0.01, clip: 4) == -3)
+check("zóny: krajní a přepal", ExposureZones.zone(luminance: 1e-6, exposure: 0, clip: 4) == -6
+      && ExposureZones.zone(luminance: 30, exposure: 3, clip: 4) == 6
+      && ExposureZones.zone(luminance: 3, exposure: 3.9, clip: 4) == nil
+      && ExposureZones.color(nil) == ExposureZones.clipped)
+// Barvy v shaderu se musí shodovat s legendou.
+if let shader = try? String(contentsOfFile: "App/Pipeline/Shaders.metal", encoding: .utf8),
+   let opening = shader.range(of: "zonePalette[13] = {"),
+   let end = shader.range(of: "};", range: opening.upperBound..<shader.endIndex) {
+    let numbers = shader[opening.upperBound..<end.lowerBound]
+        .replacingOccurrences(of: "float3(", with: " ").replacingOccurrences(of: ")", with: " ")
+        .replacingOccurrences(of: "f", with: " ").split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == "\r" })
+        .compactMap { Double($0) }
+    let swiftNumbers = ExposureZones.palette.flatMap { [$0.x, $0.y, $0.z] }
+    check("zóny: shader a legenda mají stejné barvy", numbers == swiftNumbers)
+} else {
+    check("zóny: paleta v Shaders.metal", false)
+}
+let greyCode = 0.69336945 + 0.08550479 * log2(0.18 + 0.00964052)
+check("bodové měření: Apple Log zpět", close(ExposureZones.appleLogInverse(greyCode), 0.18, 1e-9))
+let greySpot = ExposureZones.spot([SIMD4<Double>](repeating: SIMD4(greyCode, greyCode, greyCode, 1), count: 81),
+                                  clip: 0.18 * 8)
+check("bodové měření: šedá", greySpot.map { close($0.fromGrey, 0, 1e-6) && close($0.toClip, 3, 1e-6) } ?? false)
+let cornerSpot = ExposureZones.spot([SIMD4(greyCode, greyCode, greyCode, 0.5)], clip: 0.18 * 8)
+check("bodové měření: zesvětlený roh má víc rezervy", cornerSpot.map { close($0.toClip, 4, 1e-6) } ?? false)
+check("bodové měření: text", SpotReading(fromGrey: 1.26, toClip: 2.44).text == "+1,3 EV od šedé · 2,4 EV do přepalu"
+      && SpotReading(fromGrey: 4, toClip: 0).text == "+4,0 EV od šedé · přepal")
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

@@ -27,11 +27,20 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean landscape-look log film film8 landscape-waveform landscape-parade landscape-vectorscope portrait-waveform landscape-greycard portrait portrait-presets portrait-focus portrait-clean portrait-look landscape-anamorphic portrait-anamorphic; do
+for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean landscape-look log film film8 landscape-waveform landscape-parade landscape-vectorscope portrait-waveform landscape-greycard portrait portrait-presets portrait-focus portrait-clean portrait-look landscape-anamorphic portrait-anamorphic landscape-zones; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
   sleep 5 # doběhne otočení obrazovky a první vyvolané snímky
+  xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
+done
+
+# Kalibrace objektivu na umělé bílé zdi, změří se sama po spuštění.
+for name in landscape-calibration portrait-calibration; do
+  rm -f "$DATA/Documents/RawLog-diagnostika.txt"
+  xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
+  wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
+  sleep 12
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 

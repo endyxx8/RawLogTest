@@ -486,8 +486,15 @@ struct ViewPanel: View {
     private var aids: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 16) {
-                Toggle("False color", isOn: Binding(get: { engine.settings.falseColor }, set: {
+                // Dva druhy false color, zapnutý je vždy nejvýš jeden.
+                Toggle("False color", isOn: Binding(get: { engine.settings.falseColor && !engine.settings.zones }, set: {
                     engine.settings.falseColor = $0
+                    engine.settings.zones = false
+                    if $0 { engine.needsRawMonitor() }
+                }))
+                Toggle("EV zóny", isOn: Binding(get: { engine.settings.falseColor && engine.settings.zones }, set: {
+                    engine.settings.falseColor = $0
+                    engine.settings.zones = $0
                     if $0 { engine.needsRawMonitor() }
                 }))
                 Toggle("Střed", isOn: $engine.settings.centerCross)

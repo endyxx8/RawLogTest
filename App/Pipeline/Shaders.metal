@@ -429,7 +429,7 @@ struct DisplayParams {
     float4 row2;
     uint4 options;  // x = režim (0 log, 1 Rec.709, 2 LUT, 3 false color), y = zebra, z = peaking, w = otočení po 90°
     float4 values;  // x = hranice zebry (lineárně), y = přepal senzoru, z = přiblížení, w = čas
-    float4 extra;   // x = síla vzhledu 0-1, platí jen pro režim 2
+    float4 extra;   // x = síla vzhledu 0-1, platí jen pro režim 2; y = 1 pro EV zóny v režimu 3
 };
 
 static inline float3 standardLook(float3 linear, constant DisplayParams &p) {
@@ -474,6 +474,21 @@ static inline float3 falseColor(float luminance, float exposure, float clip) {
     return float3(grey);
 }
 
+// EV zóny: jedna barva na clonu od −6 do +6 okolo střední šedé. Musí sedět s ExposureZones.swift.
+constant float3 zonePalette[13] = {
+    float3(0.20f, 0.05f, 0.30f), float3(0.30f, 0.10f, 0.55f), float3(0.15f, 0.20f, 0.80f), float3(0.10f, 0.45f, 0.90f),
+    float3(0.05f, 0.65f, 0.75f), float3(0.10f, 0.60f, 0.35f), float3(0.50f, 0.50f, 0.50f), float3(0.55f, 0.80f, 0.25f),
+    float3(0.95f, 0.90f, 0.20f), float3(1.00f, 0.70f, 0.10f), float3(1.00f, 0.45f, 0.10f), float3(1.00f, 0.60f, 0.75f),
+    float3(0.95f, 0.95f, 0.95f)
+};
+
+static inline float3 exposureZones(float luminance, float exposure, float clip) {
+    if (exposure >= clip * 0.95f) { return float3(1.0f, 0.10f, 0.10f); }  // přepal
+    float ev = log2(max(luminance, 1e-5f) / 0.18f);
+    int zone = clamp(int(round(ev)), -6, 6);
+    return zonePalette[zone + 6];
+}
+
 fragment float4 monitorFragment(VertexOut in [[stage_in]],
                                 texture2d<float> image [[texture(0)]],
                                 texture3d<float> lut [[texture(1)]],
@@ -495,7 +510,8 @@ fragment float4 monitorFragment(VertexOut in [[stage_in]],
         color = lut.sample(smooth, clamp(encoded, 0.0f, 1.0f) * (size - 1.0f) / size + 0.5f / size).xyz;
         if (p.extra.x < 1.0f) { color = mix(clamp(standardLook(linear, p), 0.0f, 1.0f), color, p.extra.x); }
     } else if (p.options.x == 3) {
-        color = falseColor(luminance, exposure, p.values.y);
+        color = p.extra.y > 0.5f ? exposureZones(luminance, exposure, p.values.y)
+                                 : falseColor(luminance, exposure, p.values.y);
     } else {
         color = standardLook(linear, p);
     }

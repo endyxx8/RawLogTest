@@ -116,6 +116,7 @@ final class CameraEngine: NSObject, ObservableObject {
     let scopes = ScopeMaker()
     let microphone = Microphone()
     let gyro = GyroRecorder()
+    let spot = SpotMeter()
 
     private let work = DispatchQueue(label: "raw.work", qos: .userInitiated)
     private let writing = DispatchQueue(label: "clip.writing", qos: .userInitiated)
@@ -1097,6 +1098,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if case .success(let frame) = result {
             monitor.publish(frame, time: time)
             scopes.look(at: frame)
+            spot.look(at: frame)
         }
         work.async {
             if case .success(let frame) = result {
