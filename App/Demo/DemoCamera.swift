@@ -142,6 +142,8 @@ enum DemoScript {
 
     static func run(_ engine: CameraEngine) {
         guard let name else { return }
+        // Ukázky počítají s vestavěnými rohy. Kalibrace z umělé zdi by jim jinak zůstala.
+        engine.resetLensFalloff()
         var s = CameraSettings()
         s.destination = .app
         s.grid = true
@@ -197,7 +199,6 @@ enum DemoScript {
             s.guide = false
             s.grid = false
             s.fixCorners = false // zeď je vidět i s tmavými rohy, kalibrace je pak zapne
-            LensFalloffStore.save(nil, for: engine.lensKey)
         case "crash":
             s.gyro = true // data gyroskopu musí pád přežít s klipem
         default: break
