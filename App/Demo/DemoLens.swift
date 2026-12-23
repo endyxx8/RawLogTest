@@ -49,8 +49,8 @@ enum DemoLens {
         var lines: [String] = []
         let clips = ((try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "mov" }.sorted { $0.path < $1.path }
-        func job(_ name: String, seconds: Double, second: Bool = false, film: FilmTexture = .off, _ change: (inout LensSettings) -> Void) async {
-            guard let clip = second ? clips.last : clips.first else { return lines.append("CHYBA: chybí klip") }
+        func job(_ name: String, seconds: Double, clip day: String = "2026-01-01", film: FilmTexture = .off, _ change: (inout LensSettings) -> Void) async {
+            guard let clip = clips.first(where: { $0.lastPathComponent.contains(day) }) else { return lines.append("CHYBA: chybí klip") }
             var recipe = LensRecipe(), options = ExportOptions(look: .log)
             recipe.settings = scene
             recipe.equivalent = 50
@@ -88,7 +88,7 @@ enum DemoLens {
                 $0.kind = kind
             }
         }
-        await job("slunce", seconds: 0.04, second: true) {
+        await job("slunce", seconds: 0.04, clip: "2026-01-02") {
             $0.depth = false
             $0.anamorphic = true
         }
@@ -96,6 +96,11 @@ enum DemoLens {
         await job("velke", seconds: 0.04) {
             $0.side = .back
             $0.boost = 3
+        }
+        // Tři snímky švihu za osobou a tři s osobou, která jde přes stojící záběr. Prostřední má předlohu se skutečnou závěrkou.
+        await job("zaverka", seconds: 0.24, clip: "2025-12-31") {
+            $0.depth = false
+            $0.shutter = 180
         }
         await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
         await job("film", seconds: 0.04, film: .mm35) { $0.depth = false }

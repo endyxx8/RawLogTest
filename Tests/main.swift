@@ -426,6 +426,63 @@ check("objektiv: uložení a načtení", lensBack == pullLens)
 check("objektiv: neznámé hodnoty nevadí", (try? JSONDecoder().decode(LensSettings.self, from: Data("{\"depth\":true,\"kind\":\"Budoucí\"}".utf8)))
       .map { $0.depth && $0.kind == .blue && $0.aperture == 1.8 } ?? false)
 
+// Závěrka: dopočítá se jen to, co kamera sama nerozmazala
+check("závěrka: krátký čas chybí skoro celý", close(ShutterMath.missing(angle: 180, exposure: 1.0 / 2400, fps: 24), 0.49, 1e-9))
+check("závěrka: 1/48 už je 180°", ShutterMath.missing(angle: 180, exposure: 1.0 / 48, fps: 24) < 1e-9
+      && ShutterMath.missing(angle: 0, exposure: 0, fps: 24) == 0)
+let shiftBy: (Float) -> (x: [Float], y: [Float]) = { ([Float](repeating: $0, count: 64 * 48), [Float](repeating: 0, count: 64 * 48)) }
+let fromPast = ShutterMath.field(shiftBy(-0.1), width: 64, height: 48, gap: -1), fromNext = ShutterMath.field(shiftBy(0.2), width: 64, height: 48, gap: 2)
+check("závěrka: směr z obou sousedů stejný", close(Double(fromPast.x[9]), 0.1, 1e-6) && close(Double(fromNext.x[9]), 0.1, 1e-6))
+var stripes = [UInt8](repeating: 0, count: 64 * 48), movedStripes = stripes
+for y in 0..<48 {
+    for x in 0..<64 {
+        stripes[y * 64 + x] = UInt8((x * 37 + y * 11) % 200)
+        movedStripes[y * 64 + x] = UInt8((((x + 4) * 37) + y * 11) % 200)
+    }
+}
+// Bod x leží v druhém obrazu na x − 4.
+let fits = ShutterMath.mismatch(stripes, movedStripes, shiftBy(-4.0 / 64), width: 64, height: 48)
+let fails = ShutterMath.mismatch(stripes, movedStripes, shiftBy(0), width: 64, height: 48)
+check("závěrka: správný posun sedí", fits[24 * 64 + 40] < 1 && fails[24 * 64 + 40] > 10)
+let better = ShutterMath.join(MotionField(width: 64, height: 48, x: shiftBy(1).x, y: shiftBy(0).y), fails,
+                              MotionField(width: 64, height: 48, x: shiftBy(2).x, y: shiftBy(0).y), fits)
+check("závěrka: vybere lepšího souseda", better.x[24 * 64 + 40] == 2)
+
+// Držení telefonu
+check("držení: polohy", HoldVote.turns(SIMD3(-1, 0.05, 0.1)) == 0 && HoldVote.turns(SIMD3(0.98, 0, 0.1)) == 2
+      && HoldVote.turns(SIMD3(0, -0.95, -0.2)) == 1 && HoldVote.turns(SIMD3(0.1, 0.1, -0.98)) == nil && HoldVote.turns(SIMD3(0.7, 0.7, 0)) == nil)
+var hold = HoldVote()
+for _ in 0..<3 { hold.add(SIMD3(0, -0.9, -0.3)) }
+check("držení: z mála měření se nerozhoduje", hold.winner == nil)
+for _ in 0..<12 { hold.add(SIMD3(-1, 0, 0)) }
+check("držení: rozhodne většina záběru", hold.winner == 0)
+var steady = SettleWatch(), raised = SettleWatch()
+check("zámek: ustálený obraz hned", steady.ready(time: 0.01, flat: false, adjusting: false, off: 0.1, moving: false))
+check("zámek: ze země počká", !raised.ready(time: 0, flat: true, adjusting: false, off: 0, moving: false)
+      && !raised.ready(time: 0.8, flat: false, adjusting: true, off: 1.5, moving: true)
+      && !raised.ready(time: 1.2, flat: false, adjusting: false, off: 0.1, moving: false)
+      && raised.ready(time: 1.6, flat: false, adjusting: false, off: 0.1, moving: false))
+check("zámek: nečeká věčně", { var w = SettleWatch(); return w.ready(time: 4.1, flat: true, adjusting: true, off: 3, moving: true) }())
+
+// Otočení v hotovém souboru: umělá stavba se zvukem před obrazem
+func box(_ name: String, _ body: [UInt8]) -> [UInt8] { withUnsafeBytes(of: UInt32(body.count + 8).bigEndian) { Array($0) } + Array(name.utf8) + body }
+func track(_ kind: String) -> [UInt8] {
+    box("trak", box("tkhd", [UInt8](repeating: 0, count: 84)) + box("mdia", box("hdlr", [UInt8](repeating: 0, count: 8) + Array(kind.utf8) + [0, 0, 0, 0])))
+}
+let movie = box("ftyp", [1, 2, 3, 4]) + box("mdat", [UInt8](repeating: 9, count: 50)) + box("moov", box("mvhd", [0, 0]) + track("soun") + track("vide"))
+let movieFile = FileManager.default.temporaryDirectory.appendingPathComponent("otoceni.mov")
+try? Data(movie).write(to: movieFile)
+let turnedFile = MovieTurn.set(movieFile, turns: 2, width: 4032, height: 3024)
+let afterTurn = (try? Data(contentsOf: movieFile)).map { [UInt8]($0) } ?? []
+let differing = zip(movie, afterTurn).enumerated().filter { $0.element.0 != $0.element.1 }.map { $0.offset }
+check("otočení: přepíše jen matici obrazu", turnedFile && afterTurn.count == movie.count && (differing.first ?? 0) > movie.count - 80 && !differing.isEmpty)
+check("otočení: cizí soubor nechá být", MovieTurn.matrixOffset(size: 20, read: { _, n in [UInt8](repeating: 7, count: n) }) == nil)
+
+// Barva zrna: šedé zrno zůstane šedé v každém gamutu
+check("zrno: převod drží neutrální", LogTarget.allCases.allSatisfy { target in
+    ColorScience.fromRec709Rows(target).allSatisfy { close(Double($0.x + $0.y + $0.z), 1, 1e-5) }
+})
+
 // Korekce klipu
 var warmer = ClipGrade()
 check("korekce: neutrální nic nemění", (0..<20).allSatisfy {

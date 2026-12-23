@@ -92,6 +92,12 @@ enum ColorScience {
         return rec709.inverse * rgbToXYZ(target)
     }
 
+    /// Řádky převodu z Rec. 709 do gamutu logu, pro shader.
+    static func fromRec709Rows(_ target: LogTarget) -> [SIMD4<Float>] {
+        let m = toRec709(target).inverse.transpose
+        return [m.columns.0, m.columns.1, m.columns.2].map { SIMD4(Float($0.x), Float($0.y), Float($0.z), 0) }
+    }
+
     // MARK: Matice
 
     static func xyToXYZ(_ p: SIMD2<Double>) -> SIMD3<Double> {

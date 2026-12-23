@@ -1,7 +1,9 @@
 import AVFoundation
+import CoreMotion
 import Photos
 import SwiftUI
 import UIKit
+import simd
 
 /// Jeden záznam. Mění se jen na frontě `work`.
 private final class Take {
@@ -24,6 +26,8 @@ private final class Take {
     var facts = CameraFacts()
     var nextFacts = 0
     var lensLabel: String?
+    /// Jak se telefon držel. Plní a čte jen hlavní vlákno, po zastavení už se nemění.
+    var hold = HoldVote()
     /// Začátek prvního snímku v hodinách telefonu, když se zapisuje gyroskop.
     var gyroStart: Double?
 
@@ -161,6 +165,11 @@ final class CameraEngine: NSObject, ObservableObject {
     private let demo = DemoCamera()
     #endif
 
+    /// Čeká se na ustálení obrazu, než se zamkne expozice a bílá. nil = zamčeno, nebo se nezamyká.
+    private var settle: SettleWatch?
+    private var recordingSince = 0.0
+    /// Běžící záběr, kterému se sleduje držení telefonu. Jen hlavní vlákno.
+    private var holding: Take?
     /// Otočení rozhraní proti senzoru po 90 stupních. Nastavuje ho náhled.
     var quarterTurns = 0 {
         didSet {
@@ -356,6 +365,7 @@ final class CameraEngine: NSObject, ObservableObject {
     func rest(_ on: Bool) {
         guard on != resting, !(on && isRecording) else { return }
         resting = on
+        if on, !settings.gyro { Motion.manager.stopAccelerometerUpdates() }
         #if !targetEnvironment(simulator)
         enqueue {
             let session = self.hardware.session
@@ -492,7 +502,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private func followLight() {
         guard phase == .ready, isoLocked == nil, let camera = lens?.device,
               let seconds = shutter.seconds(rate: settings.rate),
-              !(isRecording && settings.lockExposureOnRecord),
+              !(isRecording && settings.lockExposureOnRecord && settle == nil),
               Date().timeIntervalSince(exposureTouched) > 0.35 else { return }
         let error = camera.exposureTargetOffset // kladná = přeexponováno, korekce už je započítaná
         guard abs(error) > 0.12 else { return }
@@ -535,7 +545,7 @@ final class CameraEngine: NSObject, ObservableObject {
         guard phase == .ready else { return }
         focus = .locked
         endPull()
-        let moveExposure = shutter == .auto && !(isRecording && settings.lockExposureOnRecord)
+        let moveExposure = shutter == .auto && !(isRecording && settings.lockExposureOnRecord && settle == nil)
         device { try self.hardware.focus(at: point, exposure: moveExposure) }
     }
 
@@ -863,13 +873,16 @@ final class CameraEngine: NSObject, ObservableObject {
         frameCount = 0
         missingFrames = 0
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        if settings.lockExposureOnRecord { device { try self.hardware.lockExposure() } }
-        if settings.lockWhiteOnRecord, white == .auto { device { try self.hardware.setWhite(.locked) } }
+        settle = settings.lockExposureOnRecord || (settings.lockWhiteOnRecord && white == .auto) ? SettleWatch() : nil
+        recordingSince = CACurrentMediaTime()
+        lockWhenSettled()
         startStreamIfNeeded()
 
         let next = Take(settings: settings, rotation: CGFloat(quarterTurns) * .pi / 2,
                         audioSettings: settings.recordAudio ? audioSettings : nil)
         next.lensLabel = lens?.label
+        holding = next
+        watchHold()
         work.async { self.take = next }
         work.asyncAfter(deadline: .now() + 6) {
             if self.take === next, next.start == nil { self.fail(next, SimpleError("Z kamery nechodí RAW snímky")) }
@@ -880,6 +893,8 @@ final class CameraEngine: NSObject, ObservableObject {
         guard isRecording else { return }
         isRecording = false
         isSaving = true
+        settle = nil
+        holding = nil
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         // Dopsání souboru musí doběhnout, i když uživatel aplikaci zrovna zavře.
         let background = UIApplication.shared.beginBackgroundTask(withName: "Uložení klipu")
@@ -901,6 +916,39 @@ final class CameraEngine: NSObject, ObservableObject {
                 recorder.finish { error in self.finished(take, error: error, background) }
             }
         }
+    }
+
+    /// Zamkne expozici a bílou, jakmile se obraz ustálí. Dokud se telefon zvedá ze země, ještě se čeká.
+    private func lockWhenSettled() {
+        guard isRecording, var watch = settle else { return }
+        let gravity = Self.gravity, camera = lens?.device
+        let fixed = shutter != .auto && isoLocked != nil // ručně nastavená expozice se neustaluje
+        let ready = watch.ready(
+            time: CACurrentMediaTime() - recordingSince, flat: gravity.map(HoldVote.isFlat) ?? false,
+            adjusting: (camera?.isAdjustingExposure ?? false) || (white == .auto && camera?.isAdjustingWhiteBalance ?? false),
+            off: fixed ? 0 : Double(camera?.exposureTargetOffset ?? 0),
+            moving: gravity.map { abs(simd_length($0) - 1) > 0.25 } ?? false)
+        settle = ready ? nil : watch
+        guard ready else { return }
+        if settings.lockExposureOnRecord { device { try self.hardware.lockExposure() } }
+        if settings.lockWhiteOnRecord, white == .auto { device { try self.hardware.setWhite(.locked) } }
+    }
+
+    private func watchHold() {
+        if let gravity = Self.gravity { holding?.hold.add(gravity) }
+    }
+
+    /// Kterým směrem táhne tíha v osách telefonu, nil = čidlo ještě neměřilo.
+    private static var gravity: SIMD3<Double>? {
+        Motion.manager.accelerometerData.map { SIMD3($0.acceleration.x, $0.acceleration.y, $0.acceleration.z) }
+    }
+
+    /// Klip natočený jinak, než si myslel displej, se v souboru otočí. Obrazu se to nedotkne.
+    private static func straighten(_ take: Take) -> Bool {
+        guard let url = take.recorder?.url, let held = take.hold.winner,
+              held != Int((take.rotation / (.pi / 2)).rounded()),
+              let width = take.facts.width, let height = take.facts.height else { return false }
+        return MovieTurn.set(url, turns: held, width: width, height: height)
     }
 
     private func finished(_ take: Take, error: Error?, _ background: UIBackgroundTaskIdentifier) {
@@ -931,6 +979,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 lines.append("Zapsáno \(recorder.written), zopakováno \(recorder.filled), "
                     + "enkodér nestíhal \(recorder.rejected)x, zvukových bloků \(recorder.audioBuffers)")
                 if error == nil {
+                    if Self.straighten(take) { lines.append("Otočení opraveno podle držení telefonu") }
                     lines += await LogTags.readBack(recorder.url)
                     kept = true
                     if s.destination == .app {
@@ -1220,7 +1269,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if s.monitor == .film { note.look = s.look }
         note.camera = take.facts
         // Záznam je čistý, galerie rozostření, odlesky i zrno dopočítá podle poznámky.
-        if s.lens.isOn { note.lens = s.lens }
+        if s.lens.isNeeded { note.lens = s.lens }
         if s.recordsClean { note.film = s.film.rawValue }
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }
@@ -1295,6 +1344,13 @@ final class CameraEngine: NSObject, ObservableObject {
             liveLens = camera.lensPosition
         }
         followLight()
+        // Stačí pár měření za vteřinu, zápis gyroskopu si je případně zrychlí sám.
+        if !resting, Motion.manager.isAccelerometerAvailable, !Motion.manager.isAccelerometerActive {
+            Motion.manager.accelerometerUpdateInterval = 0.1
+            Motion.manager.startAccelerometerUpdates()
+        }
+        lockWhenSettled()
+        watchHold()
         writing.async {
             let power = self.audioPower
             let clipped = CACurrentMediaTime() - self.audioClipTime < 2

@@ -111,9 +111,22 @@ struct LensSettings: Equatable, Hashable {
     var veil = 1.0
     var bend = 1.0
 
-    static let off = LensSettings()
+    static let angles = [0.0, 90, 180, 270]
+    /// Úhel závěrky, do kterého se dopočítá neostrost pohybem, 0 = nechat tak, jak ji zachytil telefon.
+    var shutter = 0.0
 
+    static let off = LensSettings()
+    /// S čím se začíná natáčet: pohyb jako z filmové kamery.
+    static let fresh: LensSettings = {
+        var lens = LensSettings()
+        lens.shutter = 180
+        return lens
+    }()
+
+    /// Napodobuje se jiné sklo, záznam proto musí zůstat čistý.
     var isOn: Bool { depth || anamorphic }
+    /// Galerie má na obrazu co počítat.
+    var isNeeded: Bool { isOn || shutter > 0 }
 
     /// Kolikrát se zvětší rozostření proti ohnisku záběru. Osoba je pro delší objektiv dál přesně tolikrát, kolikrát
     /// je delší, takže rozostření dálky roste s ohniskem přímo.
@@ -145,7 +158,7 @@ struct LensSettings: Equatable, Hashable {
 extension LensSettings: Codable {
     private enum Key: String, CodingKey {
         case depth, aperture, format, side, likeFocal, boost, distance, keys, blades, catEye, ring, fringe, breathing
-        case anamorphic, kind, squeeze, streak, ghosts, veil, bend
+        case anamorphic, kind, squeeze, streak, ghosts, veil, bend, shutter
     }
 
     /// Chybějící nebo neznámé hodnoty nahradí výchozí, aby šel přečíst i zápis jiné verze.
@@ -173,6 +186,7 @@ extension LensSettings: Codable {
         ghosts = read(.ghosts, base.ghosts)
         veil = read(.veil, base.veil)
         bend = read(.bend, base.bend)
+        shutter = read(.shutter, base.shutter)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -197,6 +211,7 @@ extension LensSettings: Codable {
         try box.encode(ghosts, forKey: .ghosts)
         try box.encode(veil, forKey: .veil)
         try box.encode(bend, forKey: .bend)
+        try box.encode(shutter, forKey: .shutter)
     }
 }
 

@@ -35,6 +35,10 @@ struct FilmParams {
     var curve = SIMD4<Float>()
     var place = SIMD4<Float>()
     var flips = SIMD4<Float>()
+    var apart = SIMD4<Float>()
+    var red = SIMD4<Float>(1, 0, 0, 0)
+    var green = SIMD4<Float>(0, 1, 0, 0)
+    var blue = SIMD4<Float>(0, 0, 1, 0)
 }
 
 /// Co se má s obrazem udělat navíc k převodu barev.
@@ -189,7 +193,7 @@ final class RawProcessor {
         if fixes.needsLevels {
             do {
                 try developClean(encoder, input: input, output: working, neutral: info.neutral,
-                                 binned: scale == 2, fixes: fixes)
+                                 binned: scale == 2, fixes: fixes, profile: profile)
             } catch {
                 encoder.endEncoding()
                 throw error
@@ -330,7 +334,7 @@ final class RawProcessor {
     }
 
     private func developClean(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, output: MTLTexture,
-                              neutral: SIMD3<Double>, binned: Bool, fixes: RawFixes) throws {
+                              neutral: SIMD3<Double>, binned: Bool, fixes: RawFixes, profile: LogTarget) throws {
         let tile = try grainTexture(encoder)
         let smallest = levels[Self.steps]
         encoder.setComputePipelineState(developEven)
@@ -370,6 +374,11 @@ final class RawProcessor {
         film.steps = SIMD4(pixel / look.fine, pixel / look.coarse, (1 - look.share).squareRoot(), look.share.squareRoot())
         film.layers = SIMD4(look.layers, 0.10)
         film.curve = SIMD4(look.shadows, look.lights, look.fade.x, look.fade.y)
+        film.apart = SIMD4(look.apart.x, look.apart.y, 0, 0)
+        let dyes = ColorScience.fromRec709Rows(profile)
+        film.red = dyes[0]
+        film.green = dyes[1]
+        film.blue = dyes[2]
         // Posun jen o celé body vzorku, aby se zrno mezi snímky různě nerozmazávalo.
         func shift() -> Float { Float(Int.random(in: 0..<1024)) / 1024 }
         func flip() -> Float { Bool.random() ? 1 : -1 }

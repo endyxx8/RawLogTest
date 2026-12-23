@@ -154,6 +154,10 @@ struct FilmParams {
     float4 curve;   // x = víc zrna ve stínech, y = méně ve světlech, z, w = odkud kam ubývá
     float4 place;   // posun vzorku pro jemné a hrubé zrno, v každém snímku jiný
     float4 flips;   // převrácení vzorku, stejné pořadí
+    float4 apart;   // x, y = jak moc se vrstvy liší v jemném a hrubém zrnu
+    float4 red;     // řádky převodu z barev filmu (Rec. 709) do gamutu záznamu
+    float4 green;
+    float4 blue;
 };
 
 static inline float3 evenNoise(float3 x, constant DevelopParams &p) {
@@ -307,6 +311,12 @@ static inline float3 filmLayers(float4 t, float apart) {
     return (t.x + apart * own) / sqrt(1.0f + apart * apart * float3(1.0f, 0.5f, 1.0f));
 }
 
+// Zrno vzniká v barvivech filmu. Kdyby se přidalo rovnou do širokého gamutu logu, po převodu na displej by bylo
+// skoro dvakrát barevnější než na skenech a vypadalo by jako šum z telefonu.
+static inline float3 toRecording(float3 v, constant FilmParams &film) {
+    return float3(dot(film.red.xyz, v), dot(film.green.xyz, v), dot(film.blue.xyz, v));
+}
+
 // Kolik zrna patří k danému jasu: v úplné černé trochu, nejvíc těsně nad ní, do světel ubývá.
 static inline float3 grainCurve(float3 encoded, constant FilmParams &film) {
     float3 base = 0.75f + 0.25f * smoothstep(0.06f, 0.20f, encoded);
@@ -352,16 +362,17 @@ kernel void cleanFinish(texture2d<float> fine [[texture(0)]],
     if (textured) {
         // Každá barevná vrstva má vlastní zrno a řídí se světlem, které dopadlo právě na ni.
         float k = film.layers.w;
-        float3 mixed = film.steps.z * filmLayers(small, 0.30f) * (1.0f + k * large.y) / sqrt(1.0f + k * k)
-                     + film.steps.w * filmLayers(large, 0.12f);
+        float3 mixed = film.steps.z * filmLayers(small, film.apart.x) * (1.0f + k * large.y) / sqrt(1.0f + k * k)
+                     + film.steps.w * filmLayers(large, film.apart.y);
         // Základ zrna je skutečný šum senzoru. Dopočítá se jen to, co do filmového zrna chybí,
         // takže ve tmě, kde senzor zrní sám, se skoro nic nepřidá.
         float3 light = max(linear, 0.0f);
         float3 wave = g.keep.z * sqrt(p.noise.x * max(camera, 0.0f) + p.noise.y) * (p.row0.w * corner);
         float3 own = 0.5f * (encodeLog(light + wave) - encodeLog(light - wave));
-        float3 wanted = grainCurve(encoded, film) * film.amount.x * film.layers.xyz;
+        float3 spread = toRecording(film.layers.xyz, film);
+        float3 wanted = grainCurve(encoded, film) * film.amount.x * spread;
         float3 missing = sqrt(max(wanted * wanted - own * own, 0.0f));
-        encoded = clamp(encoded + mixed * missing, 0.0f, 1.0f);
+        encoded = clamp(encoded + toRecording(mixed * film.layers.xyz, film) / spread * missing, 0.0f, 1.0f);
     }
     out.write(float4(encoded, min(1.0f / corner, 1.0f)), gid);
 }

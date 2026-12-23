@@ -5,6 +5,7 @@ struct LensPanel: View {
     enum Page: String, CaseIterable {
         case depth = "Hloubka ostrosti"
         case anamorphic = "Anamorfot"
+        case shutter = "Závěrka"
         case film = "Film"
     }
 
@@ -18,7 +19,7 @@ struct LensPanel: View {
     @State private var page = Page.depth
     @State private var details = false
 
-    private var pages: [Page] { film == nil ? [.depth, .anamorphic] : Page.allCases }
+    private var pages: [Page] { film == nil ? [.depth, .anamorphic, .shutter] : Page.allCases }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -29,13 +30,14 @@ struct LensPanel: View {
             switch page {
             case .depth: depth
             case .anamorphic: anamorphic
+            case .shutter: shutter
             case .film: texture
             }
         }
     }
 
     private func title(_ page: Page) -> String {
-        let on = page == .depth ? lens.depth : page == .anamorphic ? lens.anamorphic : false
+        let on = page == .depth ? lens.depth : page == .anamorphic ? lens.anamorphic : page == .shutter ? lens.shutter > 0 : false
         return on ? "● \(page.rawValue)" : page.rawValue
     }
 
@@ -171,6 +173,17 @@ struct LensPanel: View {
         }
     }
 
+    // MARK: Závěrka
+
+    @ViewBuilder private var shutter: some View {
+        Chips(values: LensSettings.angles, selected: lens.shutter, label: { $0 == 0 ? "Vypnuto" : "\(Int($0))°" },
+              action: { lens.shutter = $0 })
+            .accessibilityLabel("Neostrost pohybem")
+        note(lens.shutter == 0
+             ? "Pohyb zůstane tak, jak ho zachytil telefon. Venku má každý snímek tvrdě ostrý, proto se seká."
+             : "Pohyb se rozmaže jako z kamery se závěrkou \(Int(lens.shutter))°. Filmový standard je 180°. Co stojí, zůstane ostré.")
+    }
+
     // MARK: Film
 
     @ViewBuilder private var texture: some View {
@@ -215,7 +228,7 @@ struct LiveLensPanel: View {
                     engine.settings.lens = new
                     if new.isOn { engine.needsRawMonitor() }
                 }))
-                Text("Náhled je přibližný a při záznamu se vypne. Klip se natočí čistý a ostrý, objektiv i zrno filmu dopočítá galerie v plné kvalitě a dají se tam kdykoli změnit.")
+                Text("Náhled je přibližný a při záznamu se vypne. Klip se natočí čistý a ostrý, objektiv, závěrku i zrno filmu dopočítá galerie v plné kvalitě a dají se tam kdykoli změnit.")
                     .font(.system(size: 12)).foregroundStyle(Color(white: 0.7)).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

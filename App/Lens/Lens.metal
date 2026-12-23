@@ -25,6 +25,10 @@ struct LensFilm {
     float4 curve;
     float4 place;
     float4 flips;
+    float4 apart;
+    float4 red;
+    float4 green;
+    float4 blue;
     float4 extra;    // x = 1, když je zrno už v záznamu a chybí jen v rozmazaných místech
 };
 
@@ -88,7 +92,7 @@ kernel void lensLoad(texture2d<float> luma [[texture(0)]],
             sum += float3(lensLinear(code.x), lensLinear(code.y), lensLinear(code.z));
         }
     }
-    out.write(float4(sum / float(taps * taps), 1.0f), gid);
+    out.write(float4(sum / float(taps * taps), 0.0f), gid); // alfa = kde je obraz rozmazaný, zatím nikde
 }
 
 // Totéž pro živý náhled, kde už obraz v logu na GPU je.
@@ -101,7 +105,7 @@ kernel void lensLoadLog(texture2d<float> image [[texture(0)]],
     float2 stored = p.stored.xy, upright = (p.layout.x & 1u) == 1u ? stored.yx : stored;
     float2 at = lensToStored((float2(gid) + 0.5f) * upright / p.size.xy, stored, p.layout.x);
     float3 code = clamp(image.sample(smooth, at / stored).xyz, 0.0f, 1.0f);
-    out.write(float4(lensLinear(code.x), lensLinear(code.y), lensLinear(code.z), 1.0f), gid);
+    out.write(float4(lensLinear(code.x), lensLinear(code.y), lensLinear(code.z), 0.0f), gid);
 }
 
 // Poloviční obraz a nejjasnější místo v něm.
@@ -539,6 +543,59 @@ kernel void lensCompose(texture2d<float> sharp [[texture(0)]],
     out.write(float4(color, soft), gid);
 }
 
+// MARK: Závěrka
+
+// Malý šedý obraz pro hledání pohybu, vzpřímený.
+kernel void lensGray(texture2d<float> luma [[texture(0)]],
+                     texture2d<float, access::write> out [[texture(1)]],
+                     constant LensParams &p [[buffer(0)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    if (outside(gid, out.get_width(), out.get_height())) { return; }
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 stored = float2(p.stored.x, p.stored.y / p.stored.z);
+    float2 upright = (p.layout.x & 1u) == 1u ? stored.yx : stored;
+    float2 step = upright / float2(out.get_width(), out.get_height()), size = float2(luma.get_width(), luma.get_height());
+    int taps = clamp(int(ceil(max(step.x, step.y) * 0.5f)), 1, 4);
+    float sum = 0.0f;
+    for (int j = 0; j < taps; j++) {
+        for (int i = 0; i < taps; i++) {
+            float2 at = (float2(gid) + (float2(float(i), float(j)) + 0.5f) / float(taps)) * step;
+            float2 q = lensToStored(at, stored, p.layout.x);
+            q.y *= p.stored.z;
+            sum += (luma.sample(smooth, q / size).r * 65535.0f / 64.0f - 64.0f) / 876.0f;
+        }
+    }
+    out.write(float4(clamp((sum / float(taps * taps) - 0.05f) * 1.15f, 0.0f, 1.0f)), gid);
+}
+
+// Neostrost pohybem: průměr světla podél dráhy, kterou bod urazí za dobu otevřené závěrky, se středem v tomhle snímku.
+// `open`: x = podíl snímku, kdy je otevřeno, y = nejdelší stopa v podílu šířky, z = nejvíc vzorků, w = bodů záznamu na bod obrazu.
+kernel void lensShutter(texture2d<float> image [[texture(0)]],
+                        texture2d<float> motion [[texture(1)]],
+                        texture2d<float, access::write> out [[texture(2)]],
+                        constant LensParams &p [[buffer(0)]],
+                        constant float4 &open [[buffer(1)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (outside(gid, out.get_width(), out.get_height())) { return; }
+    float2 size = p.size.xy, uv = (float2(gid) + 0.5f) / size;
+    float4 own = image.read(gid);
+    float2 path = motion.sample(lensSmooth, uv, level(0.0f)).xy * open.x;
+    float trail = length(path * size), most = open.y * size.x;
+    if (trail < 0.75f) { out.write(own, gid); return; }
+    if (trail > most) { path *= most / trail; trail = most; }
+    float count = clamp(ceil(trail / 1.5f), 3.0f, open.z);
+    // Každý bod začíná jinde, dlouhá stopa by se jinak rozpadla na jednotlivé kopie.
+    float shift = fract(52.9829189f * fract(dot(float2(gid), float2(0.06711056f, 0.00583715f)))) - 0.5f;
+    float4 sum = float4(0.0f);
+    for (float i = 0.0f; i < count; i += 1.0f) {
+        sum += image.sample(lensSmooth, uv + path * ((i + 0.5f + shift) / count - 0.5f), level(0.0f));
+    }
+    sum /= count;
+    // Zrno ze záznamu se podél stopy zprůměrovalo, na konci se tu doplní nové. Zrno filmu se totiž pohybem nerozmaže.
+    sum.a = max(sum.a, smoothstep(1.0f, 8.0f, trail * open.w));
+    out.write(mix(own, sum, smoothstep(0.75f, 1.5f, trail)), gid);
+}
+
 // MARK: Anamorfot
 
 static inline float lampAt(texture2d<float> image, float2 uv, float limit) {
@@ -746,10 +803,12 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
         float4 small = grain.sample(tiled, at * film.steps.x * film.flips.xy + film.place.xy);
         float4 large = grain.sample(tiled, at * film.steps.y * film.flips.zw + film.place.zw);
         float k = film.layers.w;
-        float3 mixed = film.steps.z * lensLayers(small, 0.30f) * (1.0f + k * large.y) / sqrt(1.0f + k * k)
-                     + film.steps.w * lensLayers(large, 0.12f);
+        float3 mixed = film.steps.z * lensLayers(small, film.apart.x) * (1.0f + k * large.y) / sqrt(1.0f + k * k)
+                     + film.steps.w * lensLayers(large, film.apart.y);
+        mixed *= film.layers.xyz;
+        mixed = float3(dot(film.red.xyz, mixed), dot(film.green.xyz, mixed), dot(film.blue.xyz, mixed));
         float share = film.extra.x > 0.5f ? pixel.a : 1.0f; // kde zrno ze záznamu zůstalo, nepřidává se podruhé
-        encoded = clamp(encoded + mixed * lensGrainCurve(encoded, film) * film.amount.x * film.layers.xyz * share, 0.0f, 1.0f);
+        encoded = clamp(encoded + mixed * lensGrainCurve(encoded, film) * film.amount.x * share, 0.0f, 1.0f);
     }
     out.write(float4(encoded, 1.0f), gid);
 }

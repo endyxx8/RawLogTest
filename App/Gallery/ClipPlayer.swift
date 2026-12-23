@@ -482,7 +482,7 @@ struct ClipPlayer: View {
         switch item {
         case .looks: return false
         case .grade: return note.grade != nil
-        case .lens: return lens.wrappedValue.isOn
+        case .lens: return lens.wrappedValue.isNeeded
         case .trim: return trim != nil
         }
     }

@@ -154,7 +154,7 @@ enum VideoExporter {
     /// RawLog_2026-12-20_01-34-07_AppleLog2.mov -> RawLog_2026-12-20_01-34-07_Rec709_2.39x1.mov
     private static func fileName(_ url: URL, options: ExportOptions) -> String {
         var name = url.deletingPathExtension().lastPathComponent
-        if options.lens?.settings.isOn == true {
+        if options.lens?.settings.isNeeded == true {
             // Název logu musí zůstat na konci, podle něj se pozná klip bez značky.
             name.insert(contentsOf: "_Objektiv", at: name.range(of: "_AppleLog")?.lowerBound ?? name.endIndex)
         }
@@ -240,6 +240,8 @@ private final class ExportJob: @unchecked Sendable {
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private var sound: [Sound] = []
     private var frames = 0
+    /// Přečtený snímek, který přijde na řadu až po tomhle.
+    private var waiting: CMSampleBuffer?
     private var reported = 0.0
 
     private let lock = NSLock()
@@ -418,11 +420,16 @@ private final class ExportJob: @unchecked Sendable {
 
     /// Vrací false, když už v klipu nic není.
     private func copyFrame() throws -> Bool {
-        guard let sample = source.copyNextSampleBuffer() else {
-            if reader.status != .completed { throw reader.error ?? SimpleError("Klip nejde dočíst") }
+        // Neostrost pohybem potřebuje vidět i následující snímek.
+        let ahead = (options.lens?.settings.shutter ?? 0) > 0
+        if ahead, waiting == nil, frames == 0 { waiting = source.copyNextSampleBuffer() }
+        let fresh = source.copyNextSampleBuffer()
+        if fresh == nil, reader.status != .completed { throw reader.error ?? SimpleError("Klip nejde dočíst") }
+        guard let sample = ahead ? waiting : fresh else {
             video.markAsFinished()
             return false
         }
+        waiting = ahead ? fresh : nil
         guard let image = CMSampleBufferGetImageBuffer(sample) else { return true }
         if frames == 0 { try ClipSource.checkColors(image) }
         guard let pool = adaptor.pixelBufferPool else { throw writer.error ?? SimpleError("Chybí paměť pro snímky") }
@@ -435,8 +442,12 @@ private final class ExportJob: @unchecked Sendable {
         if let lens, let recipe = options.lens {
             let made = try optic ?? LensRenderer.buffer(clip.width, clip.height, is420: clip.is420)
             optic = made
-            try lens.render(image, clip: clip, settings: recipe.settings, equivalent: recipe.equivalent, texture: recipe.texture,
-                            time: time.seconds, quality: .full, into: made)
+            let next = waiting.flatMap { late in
+                CMSampleBufferGetImageBuffer(late).map {
+                    LensNeighbor(image: $0, time: CMSampleBufferGetPresentationTimeStamp(late).seconds)
+                }
+            }
+            try lens.render(image, clip: clip, recipe: recipe, time: time.seconds, quality: .full, next: next, into: made)
             picture = made
         }
         try renderer.export(picture, clip: clip, look: options.look, grade: options.grade, strength: options.strength,

@@ -100,6 +100,27 @@ enum LensEye {
         return made
     }
 
+    /// Prázdný šedý obraz, do kterého umí psát grafika.
+    static func empty(width: Int, height: Int) -> CVPixelBuffer? {
+        var made: CVPixelBuffer?
+        let options = [kCVPixelBufferIOSurfacePropertiesKey: [String: Any](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_OneComponent8, options, &made)
+        return made
+    }
+
+    /// Body šedého obrazu po řádcích.
+    static func bytes(_ image: CVPixelBuffer) -> [UInt8] {
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image), row = CVPixelBufferGetBytesPerRow(image)
+        var result = [UInt8](repeating: 0, count: w * h)
+        guard let base = CVPixelBufferGetBaseAddress(image) else { return result }
+        result.withUnsafeMutableBytes { target in
+            for y in 0..<h { memcpy(target.baseAddress! + y * w, base + y * row, w) }
+        }
+        return result
+    }
+
     /// Obličeje v souřadnicích 0–1 s počátkem vlevo nahoře.
     static func faces(_ image: CVPixelBuffer) -> [CGRect] {
         let request = VNDetectFaceRectanglesRequest()
