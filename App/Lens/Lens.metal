@@ -539,6 +539,34 @@ kernel void lensCompose(texture2d<float> sharp [[texture(0)]],
 
 // MARK: Anamorfot
 
+static inline float lampAt(texture2d<float> image, float2 uv, float limit) {
+    if (uv.y < 0.0f || uv.y > 1.0f) { return 0.0f; }
+    float3 c = image.sample(lensSmooth, uv, level(2.0f)).xyz;
+    float top = max(c.x, max(c.y, c.z));
+    return clamp(4.0f * (top - limit) / max(top, 1e-4f), 0.0f, 1.0f);
+}
+
+// Kolik světla dá místo do pruhu. Přepálená skvrna kolem slunce je mnohem větší než slunce samo, a pruh dělá jen ono:
+// světlo se proto soustředí do svislého středu skvrny. Okno nebo obloha pruh nemají, zbude z nich slabý závoj.
+static inline float lampCore(texture2d<float> image, float2 uv, float limit) {
+    const int steps = 24;
+    const float stride = 0.15f / float(steps);
+    float2 run = float2(0.0f);
+    for (int side = 0; side < 2; side++) {
+        float on = 1.0f;
+        for (int i = 1; i <= steps && on > 0.02f; i++) {
+            on *= lampAt(image, uv + float2(0.0f, (side == 0 ? -1.0f : 1.0f) * float(i) * stride), limit);
+            run[side] += on;
+        }
+    }
+    float both = run.x + run.y;
+    float centre = 1.0f - abs(run.x - run.y) / max(both, 1e-3f);
+    float edge = clamp(2.0f * min(run.x, run.y) / float(steps), 0.0f, 1.0f);
+    float small = 1.0f + clamp((both - 1.0f) / 3.0f, 0.0f, 1.0f) * (0.3f + 5.0f * pow(centre, 10.0f) - 1.0f);
+    float large = 0.12f * edge * edge * (3.0f - 2.0f * edge);
+    return mix(small, large, clamp((both - 0.7f * float(steps)) / (0.6f * float(steps)), 0.0f, 1.0f));
+}
+
 // Světla, ze kterých vznikají odlesky. Vodorovně osmina, svisle polovina: pruh je dlouhý, ale tenký.
 kernel void lensLights(texture2d<float> image [[texture(0)]],
                        texture2d<float, access::write> out [[texture(1)]],
@@ -554,6 +582,7 @@ kernel void lensLights(texture2d<float> image [[texture(0)]],
         float k = clamp((top - p.light.z) / max(top, 1e-4f), 0.0f, 1.0f);
         sum += c * k * k;
     }
+    if (sum.x + sum.y + sum.z > 0.0f) { sum *= lampCore(image, (float2(gid) + 0.5f) / size, p.light.z); }
     out.write(float4(sum * 0.25f, 1.0f), gid);
 }
 
@@ -692,7 +721,12 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
         if (r > 0.3f) { color = fineBlur(image, q, size, r, float2(1.0f)); pixel.a = max(pixel.a, min(r * 0.4f, 1.0f)); }
     }
     color *= 1.0f - p.flare.w * 0.5f * corner * corner;
-    if (p.streak.w > 0.0f) { color += streak.sample(lensSmooth, uv, level(0.0f)).xyz * p.streak.xyz * p.streak.w; }
+    if (p.streak.w > 0.0f) {
+        float3 line = streak.sample(lensSmooth, uv, level(0.0f)).xyz * p.streak.xyz * p.streak.w;
+        // U samotného zdroje je pruh tak silný, že jeho střed zbělá.
+        float top = max(line.x, max(line.y, line.z));
+        color += line + top * top / (top + 1.5f) * mix(p.streak.xyz, float3(1.0f), 0.6f);
+    }
     if (p.flare.x > 0.0f) { color += ghosts.sample(lensSmooth, uv, level(0.0f)).xyz * p.flare.x; }
     if (p.flare.y > 0.0f) {
         // Závoj: trocha světla z celého záběru se rozptýlí všude, nejvíc kolem jasných míst.
