@@ -173,5 +173,24 @@ let tallRatio = AnamorphicSqueeze.x200.shownRatio(width: 3840, height: 2160, upr
 check("anamorfot: náhled naležato a na výšku", close(wideRatio, 7680.0 / 2160, 1e-12) && close(tallRatio, 2160.0 / 7680, 1e-12)
       && close(AnamorphicSqueeze.off.shownRatio(width: 4032, height: 3024, upright: true), 0.75, 1e-12))
 
+// Značky ostření: průběh přejezdu a sekvence
+for easing in FocusEasing.allCases {
+    check("ostření: \(easing.rawValue) začne a skončí přesně", easing.value(0) == 0 && easing.value(1) == 1
+          && easing.value(-1) == 0 && easing.value(2) == 1)
+    let steps = stride(from: 0.0, through: 1.0, by: 0.05).map { easing.value($0) }
+    check("ostření: \(easing.rawValue) jede jen jedním směrem", zip(steps, steps.dropFirst()).allSatisfy { $0.0 <= $0.1 })
+}
+check("ostření: rychlý konec dojíždí rychleji", FocusEasing.fastEnd.value(0.5) < FocusEasing.linear.value(0.5)
+      && FocusEasing.fastEnd.value(0.95) - FocusEasing.fastEnd.value(0.9) > FocusEasing.smooth.value(0.95) - FocusEasing.smooth.value(0.9))
+var styles: [FocusMark: FocusStyle] = [:]
+styles[.c] = FocusStyle(name: "Okno", seconds: nil, easing: nil, inSequence: false)
+let chosen = FocusSequence.marks(saved: [.e, .a, .c, .d], styles: styles)
+check("ostření: sekvence v pořadí bez vyřazených", chosen == [.a, .d, .e])
+check("ostření: sekvence krok za krokem", FocusSequence.next(after: nil, in: chosen) == .a
+      && FocusSequence.next(after: .a, in: chosen) == .d && FocusSequence.next(after: .e, in: chosen) == .a)
+check("ostření: sekvence pokračuje i od vyřazené značky", FocusSequence.next(after: .c, in: chosen) == .d
+      && FocusSequence.next(after: .b, in: []) == nil)
+check("ostření: název značky", FocusStyle(name: " Okno ").title(.c) == "C Okno" && FocusStyle().title(.b) == "B")
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

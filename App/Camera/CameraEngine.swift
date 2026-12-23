@@ -69,6 +69,10 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var focusMarks: [FocusMark: Float] = [:]
     /// Kam objektiv zrovna plynule přejíždí.
     @Published private(set) var pulling: FocusMark?
+    /// Názvy, délky a průběh značek. Na rozdíl od polohy platí pro všechny objektivy.
+    @Published private(set) var focusStyles: [FocusMark: FocusStyle] = [:]
+    /// Na kterou značku objektiv naposledy přeostřil, od ní pokračuje sekvence.
+    @Published private(set) var focusAt: FocusMark?
     @Published var photosError: String?
     /// Zpráva o klipu zachráněném po pádu, zůstane na displeji do potvrzení.
     @Published var rescued: String?
@@ -396,6 +400,7 @@ final class CameraEngine: NSObject, ObservableObject {
         endPull()
         device { self.hardware.stopPull() }
         focusMarks = [:]
+        focusAt = nil
         if case .manual = focus { focus = .auto }
         reconfigure(to: next)
     }
@@ -637,10 +642,38 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
-    func pullFocus(to mark: FocusMark, duration: Double) {
+    func clearFocus(_ mark: FocusMark) {
+        focusMarks[mark] = nil
+        if focusAt == mark { focusAt = nil }
+    }
+
+    func setFocusStyle(_ style: FocusStyle, for mark: FocusMark) {
+        if focusStyles[mark] != style { focusStyles[mark] = style }
+    }
+
+    /// Přeostří s délkou a průběhem, které má značka, jinak s těmi z lišty.
+    func pullFocus(to mark: FocusMark) {
+        let style = focusStyles[mark] ?? FocusStyle()
+        let saved = UserDefaults.standard.object(forKey: FocusPanel.secondsKey) as? Double
+        pullFocus(to: mark, duration: style.seconds ?? saved ?? 2, easing: style.easing ?? FocusEasing.stored)
+    }
+
+    /// Značky v sekvenci, v pořadí A až E.
+    var sequenceMarks: [FocusMark] {
+        FocusSequence.marks(saved: Set(focusMarks.keys), styles: focusStyles)
+    }
+
+    /// Jeden krok sekvence: další značka po té, na které objektiv stojí. Jde i při natáčení.
+    func stepSequence() {
+        guard let next = FocusSequence.next(after: focusAt, in: sequenceMarks) else { return }
+        pullFocus(to: next)
+    }
+
+    func pullFocus(to mark: FocusMark, duration: Double, easing: FocusEasing = .smooth) {
         guard phase == .ready, canSetLens, let target = focusMarks[mark] else { return }
         // Cíl platí hned: kdyby přejezd přerušilo přenastavení kamery, objektiv skončí na něm.
         focus = .manual(target)
+        focusAt = mark
         #if targetEnvironment(simulator)
         liveLens = target
         #else
@@ -648,7 +681,7 @@ final class CameraEngine: NSObject, ObservableObject {
         pulling = mark
         let id = pullID
         device {
-            self.hardware.pullFocus(to: target, duration: duration) { error in
+            self.hardware.pullFocus(to: target, duration: duration, easing: easing) { error in
                 self.ui { if self.pullID == id { self.pulling = nil } }
                 if let error { self.say(error.localizedDescription) }
             }

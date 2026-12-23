@@ -284,7 +284,8 @@ struct FocusPanel: View {
 
     @ObservedObject var engine: CameraEngine
     @Environment(\.verticalSizeClass) private var height
-    @AppStorage(FocusPanel.secondsKey) private var seconds = 2.0
+    @State private var renaming: FocusMark?
+    @State private var newName = ""
 
     init(engine: CameraEngine) { self.engine = engine }
 
@@ -304,15 +305,37 @@ struct FocusPanel: View {
                           value: Binding(get: { shownPosition }, set: { engine.setFocus(.manual(Float($0))) }),
                           range: 0...1)
                 .disabled(!engine.canSetLens)
-            // Na šířku se délka schová do nabídky, ať lišta nezakryje obraz, na který se ostří.
+            // Na šířku se délka a průběh schovají do nabídek, ať lišta nezakryje obraz, na který se ostří.
             HStack(spacing: 6) {
-                pullButtons
-                if height == .compact { PullDurationMenu() }
+                markTiles
+                if height == .compact {
+                    PullDurationMenu()
+                    PullEasingMenu()
+                    sequenceButton
+                }
             }
             .disabled(!engine.canSetLens)
             .opacity(engine.canSetLens ? 1 : 0.4)
-            if height != .compact, engine.canSetLens { PullDurationChips() }
+            if height != .compact, engine.canSetLens {
+                PullDurationChips()
+                HStack(spacing: 6) {
+                    PullEasingChips()
+                    sequenceButton
+                }
+            }
             if height != .compact || !engine.canSetLens { hint }
+        }
+        .alert("Název značky", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Třeba Herečka", text: $newName)
+            Button("Uložit") {
+                if let mark = renaming {
+                    var style = engine.focusStyles[mark] ?? FocusStyle()
+                    style.name = String(newName.prefix(16))
+                    engine.setFocusStyle(style, for: mark)
+                }
+                renaming = nil
+            }
+            Button("Zrušit", role: .cancel) { renaming = nil }
         }
     }
 
@@ -324,62 +347,53 @@ struct FocusPanel: View {
         return Double(engine.liveLens)
     }
 
-    @ViewBuilder private var pullButtons: some View {
+    private var markTiles: some View {
         ForEach(FocusMark.allCases) { mark in
-            PullButton(title: "Uložit \(mark.rawValue)", value: engine.focusMarks[mark], on: false) {
-                engine.saveFocus(mark)
+            FocusMarkTile(mark: mark, position: engine.focusMarks[mark],
+                          style: engine.focusStyles[mark] ?? FocusStyle(), pulling: engine.pulling == mark) { action in
+                handle(action, mark)
             }
+            .equatable()
         }
-        ForEach(FocusMark.allCases) { mark in
-            PullButton(title: "Na \(mark.rawValue)", value: engine.focusMarks[mark], on: engine.pulling == mark) {
-                engine.pullFocus(to: mark, duration: seconds)
-            }
-            .disabled(engine.focusMarks[mark] == nil)
+    }
+
+    private var sequenceButton: some View {
+        FocusSequenceButton(next: FocusSequence.next(after: engine.focusAt, in: engine.sequenceMarks),
+                            count: engine.sequenceMarks.count) { engine.stepSequence() }
+            .equatable()
+    }
+
+    private func handle(_ action: FocusMarkAction, _ mark: FocusMark) {
+        var style = engine.focusStyles[mark] ?? FocusStyle()
+        switch action {
+        case .primary:
+            if engine.focusMarks[mark] == nil { engine.saveFocus(mark) } else { engine.pullFocus(to: mark) }
+        case .save: engine.saveFocus(mark)
+        case .rename:
+            newName = style.name
+            renaming = mark
+        case .seconds(let value):
+            style.seconds = value
+            engine.setFocusStyle(style, for: mark)
+        case .easing(let value):
+            style.easing = value
+            engine.setFocusStyle(style, for: mark)
+        case .sequence(let on):
+            style.inSequence = on
+            engine.setFocusStyle(style, for: mark)
+        case .clear: engine.clearFocus(mark)
         }
     }
 
     private var hint: some View {
         Text(engine.canSetLens
-             ? "Vlevo blízko, vpravo nekonečno. Ulož místa A a B a plynule mezi nimi přeostři."
+             ? "Vlevo blízko, vpravo nekonečno. Klepnutím ulož místo, dalším na něj přeostříš. Podržením značku přejmenuješ nebo jí dáš vlastní délku."
              : "Tenhle objektiv neumí ruční ostření.")
             .font(.system(size: 11)).foregroundStyle(Color(white: 0.65))
     }
 }
 
-private struct PullButton: View {
-    let title: String
-    let value: Float?
-    let on: Bool
-    let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
-
-    private var color: Color {
-        if on { return .black }
-        return value == nil ? .white : .accent
-    }
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 0) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                if let value { Text(String(format: "%.2f", value)).font(.system(size: 9).monospacedDigit()) }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .foregroundStyle(color.opacity(enabled ? 1 : 0.4))
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity)
-            .frame(height: 34)
-            .background(on ? Color.accent : Color.tile, in: RoundedRectangle(cornerRadius: 9))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(value.map { String(format: "%.2f", $0) } ?? "")
-    }
-}
-
-private func pullLabel(_ seconds: Double) -> String { seconds == 0.5 ? "0,5 s" : "\(Int(seconds)) s" }
+func pullLabel(_ seconds: Double) -> String { seconds == 0.5 ? "0,5 s" : "\(Int(seconds)) s" }
 
 private struct PullDurationChips: View {
     @AppStorage(FocusPanel.secondsKey) private var seconds = 2.0

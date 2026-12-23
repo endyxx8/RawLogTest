@@ -90,6 +90,9 @@ struct CameraScreen: View {
                 engine.saveFocus(.a)
                 engine.setFocus(.manual(0.8))
                 engine.saveFocus(.b)
+                engine.setFocus(.manual(0.5))
+                engine.saveFocus(.c)
+                engine.setFocusStyle(FocusStyle(name: "Okno", seconds: 4, easing: .fastEnd), for: .c)
                 panel = .focus
             }
             #endif
@@ -187,11 +190,16 @@ struct CameraScreen: View {
         if tall {
             VStack(alignment: .leading, spacing: 8) {
                 slateButton
-                HStack(spacing: 8) { filmButton; ghostButton }
+                HStack(spacing: 8) { filmButton; ghostButton; sequenceButton }
             }
         } else {
-            HStack(spacing: 8) { filmButton; ghostButton; slateButton }
+            HStack(spacing: 8) { filmButton; ghostButton; sequenceButton; slateButton }
         }
+    }
+
+    /// Krok sekvence značek ostření i se zavřenou lištou, třeba při natáčení.
+    @ViewBuilder private var sequenceButton: some View {
+        if engine.sequenceMarks.count >= 2 && engine.canSetLens { SequenceOverlayButton(engine: engine) }
     }
 
     /// Při záznamu ukazuje, co se točí, přepsat jde až potom.
