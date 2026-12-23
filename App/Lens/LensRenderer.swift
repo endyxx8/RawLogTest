@@ -247,7 +247,13 @@ final class LensRenderer {
             p.shape.w = Float(settings.ring)
             if settings.breathing { zoom = min(LensOptics.breathing(focal: focal, distance: focus.distance), 1.12) }
         }
-        if settings.anamorphic { p.shape.x = Float(1 / max(settings.squeeze, 1)) }
+        if settings.anamorphic {
+            // Pro stejně široký záběr má anamorfot delší ohnisko a větší clonu. Vodorovně rozostřuje jako kulatý objektiv,
+            // svisle tolikrát víc, kolikrát stlačuje. Poloměr je proto svislý a do šířky se zmenší.
+            let squeeze = Float(max(settings.squeeze, 1))
+            p.blur.x *= squeeze
+            p.shape.x = 1 / squeeze
+        }
         if origin.squeeze > 1 {
             // Se skutečným nástavcem je obraz v souboru stlačený a kotoučky v něm dvojnásob užší.
             let share = Float(1 / (origin.squeeze * origin.squeeze))

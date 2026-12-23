@@ -68,6 +68,8 @@ enum DemoLens {
         await job("pozadi", seconds: 0.04) { $0.side = .back }
         await job("anamorfot_hloubka", seconds: 0.04) {
             $0.anamorphic = true
+            // Předloha z Blenderu kotouček jen zúží, skutečný objektiv ho svisle protáhne.
+            $0.boost = 0.5
             $0.kind = .clean
             $0.streak = 0
             $0.ghosts = 0
