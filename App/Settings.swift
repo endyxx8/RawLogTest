@@ -146,6 +146,8 @@ enum FilmTexture: String, CaseIterable, Identifiable, Codable {
         var layers = SIMD3<Float>(1, 1, 1)
         /// Jak moc se zrno v barevných vrstvách liší, zvlášť jemné a hrubé. Na skenech je barva proti jasu asi 0,8.
         var apart = SIMD2<Float>(0.32, 0.14)
+        /// Chvění obrazu do strany a na výšku v podílu obrazu a kolísání světla, běžná odchylka.
+        var weave = SIMD3<Double>(0.0004, 0.0003, 0.002)
         /// Velikost jemného a hrubého zrna, podíl hrubého.
         var fine: Float = 1, coarse: Float = 1, share: Float = 0
         /// O kolik je zrno silnější ve stínech a slabší ve světlech, a odkud kam ve světlech ubývá.
@@ -168,12 +170,12 @@ enum FilmTexture: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .off: return Look()
         case .mm8:
-            return Look(grain: 0.0112, layers: [1.15, 1, 1.05], apart: [0.40, 0.24], fine: 2.35, coarse: 7.2, share: 0.44,
+            return Look(grain: 0.0112, layers: [1.15, 1, 1.05], apart: [0.40, 0.24], weave: [0.0020, 0.0015, 0.010], fine: 2.35, coarse: 7.2, share: 0.44,
                         shadows: 0.10, lights: 0.52, fade: [0.42, 0.78],
                         detail: [0.10, 0.34, 0.78, 1.00], color: [0.80, 0.60], breakup: 0.22,
                         halation: 0.024, reach: 7.0, spill: 0.008, fog: 0.003, flare: 0.010, blend: 0.40)
         case .mm16:
-            return Look(grain: 0.0100, layers: [0.92, 1, 1.35], fine: 1.85, coarse: 5.2, share: 0.22,
+            return Look(grain: 0.0100, layers: [0.92, 1, 1.35], weave: [0.0008, 0.0006, 0.004], fine: 1.85, coarse: 5.2, share: 0.22,
                         shadows: 0.28, lights: 0.28,
                         detail: [0.24, 0.62, 0.95, 1.02], color: [0.85, 0.65], breakup: 0.20,
                         halation: 0.022, reach: 3.2, spill: 0.007, fog: 0.002, flare: 0.008, blend: 0.15)
@@ -183,7 +185,7 @@ enum FilmTexture: String, CaseIterable, Identifiable, Codable {
                         detail: [0.56, 0.92, 1.02, 1.03], color: [0.90, 0.75], breakup: 0.15,
                         halation: 0.020, reach: 1.5, spill: 0.006, fog: 0.0015, flare: 0.006)
         case .mm70:
-            return Look(grain: 0.0060, layers: [0.90, 1, 1.40], fine: 0.85, coarse: 2.6, share: 0.10,
+            return Look(grain: 0.0060, layers: [0.90, 1, 1.40], weave: [0.0002, 0.00015, 0.001], fine: 0.85, coarse: 2.6, share: 0.10,
                         shadows: 0.32, lights: 0.25,
                         detail: [0.96, 1.03, 1.03, 1.02], color: [1, 0.90], breakup: 0.10,
                         halation: 0.016, reach: 0.7, spill: 0.004, fog: 0.001, flare: 0.004)

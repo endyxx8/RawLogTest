@@ -168,6 +168,8 @@ final class CameraEngine: NSObject, ObservableObject {
     /// Čeká se na ustálení obrazu, než se zamkne expozice a bílá. nil = zamčeno, nebo se nezamyká.
     private var settle: SettleWatch?
     private var recordingSince = 0.0
+    /// Objektiv, na kterém se točilo před zapnutím širokého anamorfotu.
+    private var beforeWide: String?
     /// Běžící záběr, kterému se sleduje držení telefonu. Jen hlavní vlákno.
     private var holding: Take?
     /// Otočení rozhraní proti senzoru po 90 stupních. Nastavuje ho náhled.
@@ -447,6 +449,20 @@ final class CameraEngine: NSObject, ObservableObject {
         let stats = await drainStreamer()
         await MainActor.run { self.streaming = false }
         return stats
+    }
+
+    /// Anamorfot má vidět víc do stran, proto se točí nejširším objektivem. Po vypnutí se vrátí ten předchozí.
+    func goWide(_ on: Bool) {
+        guard !isRecording, !isSaving else { return }
+        if on {
+            guard let widest = lenses.min(by: { $0.device.activeFormat.videoFieldOfView > $1.device.activeFormat.videoFieldOfView }),
+                  widest != lens else { return }
+            beforeWide = lens?.id
+            select(widest)
+        } else if let back = lenses.first(where: { $0.id == beforeWide }) {
+            beforeWide = nil
+            select(back)
+        }
     }
 
     func select(_ next: Lens) {
@@ -1269,7 +1285,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if s.monitor == .film { note.look = s.look }
         note.camera = take.facts
         // Záznam je čistý, galerie rozostření, odlesky i zrno dopočítá podle poznámky.
-        if s.lens.isNeeded { note.lens = s.lens }
+        if s.lens != .off { note.lens = s.lens }
         if s.recordsClean { note.film = s.film.rawValue }
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }

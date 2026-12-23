@@ -5,7 +5,7 @@ struct LensPanel: View {
     enum Page: String, CaseIterable {
         case depth = "Hloubka ostrosti"
         case anamorphic = "Anamorfot"
-        case shutter = "Závěrka"
+        case shutter = "Pohyb"
         case film = "Film"
     }
 
@@ -158,6 +158,8 @@ struct LensPanel: View {
         if lens.anamorphic {
             Chips(values: AnamorphicKind.allCases, selected: lens.kind, label: { $0.rawValue }, action: { lens.kind = $0 })
             note(lens.kind.hint)
+            toggle("Široký obraz 2,39:1", $lens.wide)
+            if lens.wide { note("Formát z kina přes celou šířku. Pozadí se rozostří jako u skutečného anamorfotu, který vidí široko, ale kreslí jako delší objektiv.") }
             LabeledSlider(title: "Pruhy", text: percent(lens.streak), value: $lens.streak, range: 0...2, step: 0.05)
             LabeledSlider(title: "Odlesky", text: percent(lens.ghosts), value: $lens.ghosts, range: 0...2, step: 0.05)
             LabeledSlider(title: "Závoj", text: percent(lens.veil), value: $lens.veil, range: 0...2, step: 0.05)
@@ -182,6 +184,8 @@ struct LensPanel: View {
         note(lens.shutter == 0
              ? "Pohyb zůstane tak, jak ho zachytil telefon. Venku má každý snímek tvrdě ostrý, proto se seká."
              : "Pohyb se rozmaže jako z kamery se závěrkou \(Int(lens.shutter))°. Filmový standard je 180°. Co stojí, zůstane ostré.")
+        toggle("Chvění filmu", $lens.weave)
+        note("Obraz se nepatrně hýbe a jas dýchá jako z filmové kamery, nejvíc u 8mm, skoro vůbec u 70mm. Platí jen s vybraným filmem.")
     }
 
     // MARK: Film
@@ -225,9 +229,21 @@ struct LiveLensPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 LensPanel(lens: Binding(get: { engine.settings.lens }, set: { new in
+                    let old = engine.settings.lens
                     engine.settings.lens = new
+                    if new.isWide != old.isWide { engine.goWide(new.isWide) }
                     if new.isOn { engine.needsRawMonitor() }
                 }))
+                if engine.settings.lens.isWide, engine.lenses.count > 1 {
+                    HStack(spacing: 8) {
+                        Text("Úhel").font(.system(size: 12)).foregroundStyle(Color(white: 0.7))
+                        Chips(values: engine.lenses.map { $0.id }, selected: engine.lens?.id ?? "",
+                              label: { id in engine.lenses.first { $0.id == id }?.label ?? "" },
+                              action: { id in if let next = engine.lenses.first(where: { $0.id == id }) { engine.select(next) } })
+                    }
+                    Text("Široký záběr točí objektiv 0,5×. Ve tmě má o něco víc šumu než 1×.")
+                        .font(.system(size: 12)).foregroundStyle(Color(white: 0.7))
+                }
                 Text("Náhled je přibližný a při záznamu se vypne. Klip se natočí čistý a ostrý, objektiv, závěrku i zrno filmu dopočítá galerie v plné kvalitě a dají se tam kdykoli změnit.")
                     .font(.system(size: 12)).foregroundStyle(Color(white: 0.7)).fixedSize(horizontal: false, vertical: true)
             }

@@ -294,6 +294,7 @@ struct ClipPlayer: View {
             ZStack {
                 if let canvas = playback.canvas {
                     GallerySurface(canvas: canvas, look: look, grade: grade.wrappedValue, strength: strength, split: comparing ? split : nil,
+                                   crop: lens.wrappedValue.wideCrop(width: canvas.clip.uprightWidth, height: canvas.clip.uprightHeight),
                                    recipe: LensRecipe(note))
                     if picksFocus, let readout = playback.readout {
                         LensFocusMark(readout: readout, frame: imageFrame(in: geo.size))
@@ -309,7 +310,7 @@ struct ClipPlayer: View {
                             focus(at: drag.location, in: geo.size, adding: true)
                         })
                     .simultaneousGesture(SpatialTapGesture().onEnded { tap in
-                        if picksFocus, imageFrame(in: geo.size).contains(tap.location) {
+                        if picksFocus, shownFrame(in: geo.size).contains(tap.location) {
                             focus(at: tap.location, in: geo.size, adding: false)
                         } else {
                             withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() }
@@ -334,8 +335,19 @@ struct ClipPlayer: View {
 
     /// Kde na displeji leží obraz klipu, po stranách můžou být černé okraje.
     private func imageFrame(in size: CGSize) -> CGRect {
+        let shown = shownFrame(in: size)
+        guard let clip = playback.canvas?.clip,
+              let crop = lens.wrappedValue.wideCrop(width: clip.uprightWidth, height: clip.uprightHeight) else { return shown }
+        let scale = shown.width / crop.width
+        return CGRect(x: shown.minX - crop.minX * scale, y: shown.minY - crop.minY * scale,
+                      width: CGFloat(clip.uprightWidth) * scale, height: CGFloat(clip.uprightHeight) * scale)
+    }
+
+    /// Viditelná část obrazu, v širokém formátu je nižší než celý snímek.
+    private func shownFrame(in size: CGSize) -> CGRect {
         guard let clip = playback.canvas?.clip, size.height > 0 else { return CGRect(origin: .zero, size: size) }
-        let shape = CGFloat(clip.uprightWidth) / CGFloat(max(clip.uprightHeight, 1))
+        let crop = lens.wrappedValue.wideCrop(width: clip.uprightWidth, height: clip.uprightHeight)
+        let shape = (crop?.width ?? CGFloat(clip.uprightWidth)) / max(crop?.height ?? CGFloat(clip.uprightHeight), 1)
         let width = min(size.width, size.height * shape), height = width / max(shape, 0.01)
         return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
     }
@@ -350,7 +362,7 @@ struct ClipPlayer: View {
     /// Ostří na místo pod prstem. Když je tam obličej, bude ho ostření sledovat.
     private func focus(at point: CGPoint, in size: CGSize, adding: Bool) {
         let frame = imageFrame(in: size)
-        guard frame.width > 0, frame.height > 0, frame.contains(point) else { return }
+        guard frame.width > 0, frame.height > 0, shownFrame(in: size).contains(point) else { return }
         let x = (point.x - frame.minX) / frame.width, y = (point.y - frame.minY) / frame.height
         let faces = playback.readout?.faces ?? []
         let onFace = faces.contains { $0.insetBy(dx: -$0.width * 0.25, dy: -$0.height * 0.35).contains(CGPoint(x: x, y: y)) }
@@ -380,8 +392,9 @@ struct ClipPlayer: View {
             do {
                 let frame = try await canvas.fullFrame()
                 let clip = canvas.clip
+                let crop = lens.wrappedValue.wideCrop(width: clip.uprightWidth, height: clip.uprightHeight)
                 guard let picture = canvas.renderer.thumbnail(frame, clip: clip, look: look, grade: grade.wrappedValue,
-                                                              strength: strength, width: clip.uprightWidth, height: clip.uprightHeight)
+                                                              strength: strength, width: clip.uprightWidth, height: crop.map { Int($0.height) } ?? clip.uprightHeight)
                 else { throw SimpleError("Snímek nejde vykreslit") }
                 try await StillPhotos.save(picture)
                 withAnimation { announced = "Snímek je ve Fotkách" }

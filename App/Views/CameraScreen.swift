@@ -132,6 +132,7 @@ struct CameraScreen: View {
             let ratio = squeeze.shownRatio(width: size.width, height: size.height, upright: upright)
             let width = min(geo.size.width, geo.size.height * ratio)
             let height = width / ratio
+            let widescreen = engine.settings.lens.isWide && width > height
             let showsCamera = engine.settings.monitor == .camera && !engine.isRecording
             let covered = Double(size.width * engine.settings.frame.scale) / Double(engine.rawSize.width)
 
@@ -154,11 +155,14 @@ struct CameraScreen: View {
                     if engine.settings.guide {
                         GuideOverlay(aspect: engine.settings.guideAspect, dim: engine.settings.guideDim,
                                      line: engine.settings.guideLine)
+                    } else if widescreen {
+                        GuideOverlay(aspect: .scope, dim: 1, line: false)
                     }
                     if engine.settings.grid || engine.settings.centerCross {
                         // Se zapnutým výřezem se komponuje podle něj, ne podle celého snímku.
                         let cut = engine.settings.guide
-                            ? engine.settings.guideAspect.fit(width: width, height: height) : (width, height)
+                            ? engine.settings.guideAspect.fit(width: width, height: height)
+                            : widescreen ? GuideAspect.scope.fit(width: width, height: height) : (width, height)
                         GridOverlay(style: engine.settings.grid ? engine.settings.gridStyle : nil,
                                     cross: engine.settings.centerCross)
                             .frame(width: cut.0, height: cut.1)

@@ -12,6 +12,7 @@ enum DemoLens {
     static var scene: LensSettings {
         var lens = LensSettings()
         lens.depth = true
+        lens.wide = false // předlohy z Blenderu mají stejné ohnisko jako obyčejný objektiv
         lens.aperture = 1.4
         lens.distance = 2
         lens.blades = 0
@@ -37,6 +38,7 @@ enum DemoLens {
             var note = ClipNote()
             note.lens = scene
             note.lens?.anamorphic = name.contains("ana")
+            note.lens?.wide = true
             note.film = FilmTexture.mm35.rawValue
             ClipNotes.shared[clip.lastPathComponent] = note
         }
@@ -103,7 +105,10 @@ enum DemoLens {
             $0.shutter = 180
         }
         await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
-        await job("film", seconds: 0.04, film: .mm35) { $0.depth = false }
+        await job("film", seconds: 0.04, film: .mm35) {
+            $0.depth = false
+            $0.weave = true
+        }
         face = nil
         lines.append("KONEC ZKOUŠKY")
         try? lines.joined(separator: "\n").write(to: documents.appendingPathComponent("objektiv.txt"), atomically: true, encoding: .utf8)

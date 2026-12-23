@@ -67,3 +67,37 @@ enum ShutterMath {
         }
     }
 }
+
+/// Film ve kameře i v projektoru sedí pokaždé trochu jinak a světlo na něj nedopadá úplně stejně. Pro promítání 35mm
+/// kopií platí nejvýš 0,25 % do strany a 0,20 % na výšku (SMPTE RP 105), menší formáty se chvějí víc.
+enum FilmWeave {
+    /// Posun v podílu šířky a výšky obrazu a změna jasu. Stejný čas dá vždy stejný výsledek, i v exportu.
+    static func at(time: Double, fps: Double, amount: SIMD3<Double>) -> SIMD3<Double> {
+        let frame = Int((time * max(fps, 1)).rounded())
+        // Do strany se film spíš plazí, na výšku ho každý snímek usadí zoubek znovu.
+        let across = 0.8 * slow(frame, 7, seed: 1) + 0.6 * noise(frame, seed: 2)
+        let down = 0.45 * slow(frame, 5, seed: 3) + 0.89 * noise(frame, seed: 4)
+        let light = 0.7 * slow(frame, 9, seed: 5) + 0.7 * noise(frame, seed: 6)
+        return SIMD3(across, down, light) * amount
+    }
+
+    private static func slow(_ frame: Int, _ step: Int, seed: UInt64) -> Double {
+        let whole = Int((Double(frame) / Double(step)).rounded(.down))
+        let t = Double(frame - whole * step) / Double(step), ease = t * t * (3 - 2 * t)
+        return noise(whole, seed: seed) * (1 - ease) + noise(whole + 1, seed: seed) * ease
+    }
+
+    /// Náhodné číslo se střední hodnotou 0 a rozptylem kolem 1, nejvýš 2,4.
+    private static func noise(_ index: Int, seed: UInt64) -> Double {
+        var sum = 0.0
+        var state = UInt64(bitPattern: Int64(index)) &* 0x9E37_79B9_7F4A_7C15 &+ seed &* 0xD1B5_4A32_D192_ED03
+        for _ in 0..<2 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            sum += Double((z ^ (z >> 31)) >> 11) / Double(1 << 53) - 0.5
+        }
+        return sum * 6.0.squareRoot()
+    }
+}

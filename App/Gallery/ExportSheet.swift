@@ -143,6 +143,8 @@ struct ExportSheet: View {
         self.time = time
         note = ClipNotes.shared[url.lastPathComponent]
         _look = State(initialValue: look)
+        // Anamorfot se vyváží v širokém formátu, jak je vidět v přehrávači.
+        _shape = State(initialValue: note.lens?.isWide == true ? 1 : 0)
     }
 
     private var options: ExportOptions {
@@ -188,7 +190,10 @@ struct ExportSheet: View {
         }
         // Přejetím dolů by se omylem zahodil běžící nebo ještě neuložený export.
         .interactiveDismissDisabled(model.phase != .setup)
-        .task { await model.open(url, hasLUT: hasLUT, time: time) }
+        .task {
+            await model.open(url, hasLUT: hasLUT, time: time)
+            if let clip = model.clip, clip.uprightWidth < clip.uprightHeight, note.lens?.isWide == true, shape == 1 { shape = 0 }
+        }
         .onChange(of: scene) { _, phase in
             if phase == .background { model.wentToBackground() }
             if phase == .active { model.canvas?.refresh() }

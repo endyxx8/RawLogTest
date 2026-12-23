@@ -190,7 +190,8 @@ final class LensRenderer {
         let motion = share > 0.02 ? try self.motion(sourceLuma, origin: origin, time: time, fps: clip.fps, quality: quality, next: next) : nil
         var made = try develop([sourceLuma, sourceChroma], "lensLoad", origin, width: luma.width, height: luma.height,
                                settings: recipe.settings, equivalent: recipe.equivalent, texture: recipe.texture, time: time,
-                               quality: quality, motion: motion, share: Float(share))
+                               quality: quality, motion: motion, share: Float(share),
+                               weave: recipe.settings.weave ? FilmWeave.at(time: time, fps: clip.fps, amount: recipe.texture.film.look.weave) : .zero)
         try run { encoder in
             try self.step(encoder, "lensPack", [made.log, luma, chroma], chroma.width, chroma.height, &made.params)
         }
@@ -215,7 +216,8 @@ final class LensRenderer {
     /// `width` a `height` je velikost výsledku v uloženém otočení. Vrací vzpřímený log.
     private func develop(_ sources: [MTLTexture], _ loader: String, _ origin: Origin, width: Int, height: Int,
                          settings: LensSettings, equivalent: Double, texture: LensTexture, time: Double,
-                         quality: Quality, motion: MTLTexture? = nil, share: Float = 0) throws -> (log: MTLTexture, params: LensParams) {
+                         quality: Quality, motion: MTLTexture? = nil, share: Float = 0,
+                         weave: SIMD3<Double> = .zero) throws -> (log: MTLTexture, params: LensParams) {
         // Skok v čase nebo střih: nic z minulého snímku neplatí.
         if let last = lastTime, time < last - 0.001 || time > last + 0.5 { reset() }
         defer { lastTime = time }
@@ -308,7 +310,7 @@ final class LensRenderer {
         }
 
         // 4. Odlesky, tvar obrazu, film a uložení
-        let log = try finish(composed, bright: bright, settings: settings, texture: texture, target: origin.profile, zoom: zoom,
+        let log = try finish(composed, bright: bright, settings: settings, texture: texture, target: origin.profile, zoom: zoom, weave: weave,
                              shrunk: Float(max(origin.width, origin.height)) / Float(max(w, h)), params: &p)
         return (log, p)
     }
@@ -713,7 +715,7 @@ final class LensRenderer {
     // MARK: Odlesky a film
 
     private func finish(_ image: MTLTexture, bright: MTLTexture, settings: LensSettings, texture: LensTexture, target: LogTarget,
-                        zoom: Double, shrunk: Float, params p: inout LensParams) throws -> MTLTexture {
+                        zoom: Double, weave: SIMD3<Double>, shrunk: Float, params p: inout LensParams) throws -> MTLTexture {
         let w = image.width, h = image.height
         var streak = blank, ghostImage = blank
         p.warp = SIMD4(0, Float(zoom), Float(zoom), 0)
@@ -723,7 +725,8 @@ final class LensRenderer {
             p.flare = SIMD4(Float(level.ghosts * settings.ghosts) * 0.02, Float(level.veil * settings.veil),
                             Float(level.soft * settings.bend), Float(level.dark))
             // Anamorfot při ostření mění hlavně výšku obrazu.
-            p.warp = SIMD4(Float(level.bend * settings.bend), Float(1 + (zoom - 1) * 0.4), Float(1 + (zoom - 1) * 1.6),
+            // Širokoúhlé anamorfoty prohýbají víc než dlouhé.
+            p.warp = SIMD4(Float(level.bend * settings.bend * (settings.isWide ? 1.8 : 1)), Float(1 + (zoom - 1) * 0.4), Float(1 + (zoom - 1) * 1.6),
                            settings.kind == .vintage ? 0.0012 : 0)
             let lw = max(w / 8, 8), lh = max(h / 2, 8)
             let lights = try make("lights", lw, lh, .rgba16Float, mips: true)
@@ -775,7 +778,7 @@ final class LensRenderer {
             func flip() -> Float { Bool.random() ? 1 : -1 }
             film.place = SIMD4(shift(), shift(), shift(), shift())
             film.flips = SIMD4(flip(), flip(), flip(), flip())
-            film.extra.x = texture.baked ? 1 : 0
+            film.extra = SIMD4(texture.baked ? 1 : 0, Float((weave.x * Double(w)).rounded()), Float((weave.y * Double(h)).rounded()), Float(weave.z))
             if !texture.baked {
                 let gw = max(w / 8, 1), gh = max(h / 8, 1)
                 let glows = [try make("glow0", gw, gh, .rgba16Float), try make("glow1", gw, gh, .rgba16Float)]

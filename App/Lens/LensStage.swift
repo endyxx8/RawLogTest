@@ -12,7 +12,7 @@ struct LensRecipe: Equatable {
     var exposure = 0.0
 
     /// Klip natočený načisto potřebuje dodat zrno, i když je objektiv vypnutý.
-    var isNeeded: Bool { settings.isNeeded || (!texture.baked && texture.film != .off) }
+    var isNeeded: Bool { settings.isNeeded || (texture.film != .off && (!texture.baked || settings.weave)) }
 
     init() {}
 

@@ -102,7 +102,11 @@ Zapneš ho tlačítkem **Objektiv** v kameře, nebo dodatečně u kteréhokoli k
 - Klepnutím do obrazu zaostříš. Obličej se pak sleduje. Podržením přidáš přeostření od daného místa v klipu.
 - V podrobnostech je počet lamel clony, kočičí oko na krajích, okraj kotoučků, barevný lem, dýchání a ručně zadaná vzdálenost.
 
-**Anamorfot** má tři charaktery (Čistý, Modrý, Vintage): vodorovné pruhy a odlesky od silných světel, oválné rozostření, prohnutí a měkčí kraje. Pruhy vycházejí z výpočtu odrazů mezi čočkami.
+**Anamorfot** má tři charaktery (Čistý, Modrý, Vintage): vodorovné pruhy a odlesky od silných světel, oválné rozostření, prohnutí a měkčí kraje. Pruhy se počítají v každém snímku ze skutečných světel v obraze a jejich tvar vychází z měření záběrů ze skutečných anamorfotů: delší strana vede přes střed obrazu, barvu dá světlo i vrstva na skle a proti světlu leží druhý, měkčí odraz.
+
+**Široký obraz** přepne při natáčení na nejširší objektiv, ořízne obraz na 2,39:1 a rozostří pozadí jako objektiv s dvojnásobným ohniskem, stejně jako skutečný anamorfot. Soubor klipu zůstane celý, formát jde v galerii vypnout. Záběr na výšku se neořezává.
+
+**Pohyb** dopočítá neostrost pohybem jako závěrka 90°, 180° nebo 270° a k filmu přidá jemné chvění obrazu.
 
 Při přehrávání je obraz přibližný, po zastavení se během chvíle dopočítá přesně. Export počítá každý snímek v plné kvalitě, je proto pomalý. Nejvíc práce mají jemné vlasy proti členitému pozadí a sklo, tam se může výřez splést.
 

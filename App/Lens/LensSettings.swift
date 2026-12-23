@@ -59,7 +59,7 @@ enum AnamorphicKind: String, Codable, CaseIterable, Identifiable {
     var streak: SIMD3<Float> {
         switch self {
         case .clean: return SIMD3(0.55, 0.70, 1.00)
-        case .blue: return SIMD3(0.15, 0.24, 1.00)
+        case .blue: return SIMD3(0.18, 0.40, 1.00)
         case .vintage: return SIMD3(1.00, 0.55, 0.20)
         }
     }
@@ -111,26 +111,45 @@ struct LensSettings: Equatable, Hashable {
     var veil = 1.0
     var bend = 1.0
 
+    /// Široký obraz 2,39:1. Anamorfot vidí do šířky jako kratší objektiv, ale rozostřuje jako ten dlouhý.
+    var wide = true
+
     static let angles = [0.0, 90, 180, 270]
     /// Úhel závěrky, do kterého se dopočítá neostrost pohybem, 0 = nechat tak, jak ji zachytil telefon.
     var shutter = 0.0
+    /// Jemné chvění obrazu a dýchání jasu jako ve filmové kameře. Bez filmu nedělá nic.
+    var weave = false
 
     static let off = LensSettings()
     /// S čím se začíná natáčet: pohyb jako z filmové kamery.
     static let fresh: LensSettings = {
         var lens = LensSettings()
         lens.shutter = 180
+        lens.weave = true
         return lens
     }()
 
     /// Napodobuje se jiné sklo, záznam proto musí zůstat čistý.
     var isOn: Bool { depth || anamorphic }
+    var isWide: Bool { anamorphic && wide }
+
+    /// Co z obrazu zbyde v širokém formátu, nil = celý. Záběr na výšku se neořezává.
+    func wideCrop(width: Int, height: Int) -> CGRect? {
+        guard isWide, width > height else { return nil }
+        let tall = Int((Double(width) / 2.39 / 2).rounded()) * 2
+        guard tall < height else { return nil }
+        return CGRect(x: 0, y: (height - tall) / 4 * 2, width: width, height: tall)
+    }
+
     /// Galerie má na obrazu co počítat.
     var isNeeded: Bool { isOn || shutter > 0 }
 
     /// Kolikrát se zvětší rozostření proti ohnisku záběru. Osoba je pro delší objektiv dál přesně tolikrát, kolikrát
     /// je delší, takže rozostření dálky roste s ohniskem přímo.
-    func strength(equivalent: Double) -> Double { boost * max(likeFocal / max(equivalent, 1), 1) }
+    func strength(equivalent: Double) -> Double {
+        // Anamorfot 2× se stejným úhlem do šířky má dvojnásobné ohnisko, o tolik víc proto rozostří.
+        boost * max(likeFocal / max(equivalent, 1), isWide ? squeeze : 1, 1)
+    }
 
     /// Klíče seřazené podle času, vždycky aspoň jeden.
     var focus: [FocusKey] { keys.isEmpty ? [FocusKey()] : keys.sorted { $0.time < $1.time } }
@@ -158,7 +177,7 @@ struct LensSettings: Equatable, Hashable {
 extension LensSettings: Codable {
     private enum Key: String, CodingKey {
         case depth, aperture, format, side, likeFocal, boost, distance, keys, blades, catEye, ring, fringe, breathing
-        case anamorphic, kind, squeeze, streak, ghosts, veil, bend, shutter
+        case anamorphic, kind, squeeze, streak, ghosts, veil, bend, shutter, weave, wide
     }
 
     /// Chybějící nebo neznámé hodnoty nahradí výchozí, aby šel přečíst i zápis jiné verze.
@@ -187,6 +206,8 @@ extension LensSettings: Codable {
         veil = read(.veil, base.veil)
         bend = read(.bend, base.bend)
         shutter = read(.shutter, base.shutter)
+        weave = read(.weave, base.weave)
+        wide = read(.wide, base.wide)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -212,6 +233,8 @@ extension LensSettings: Codable {
         try box.encode(veil, forKey: .veil)
         try box.encode(bend, forKey: .bend)
         try box.encode(shutter, forKey: .shutter)
+        try box.encode(weave, forKey: .weave)
+        try box.encode(wide, forKey: .wide)
     }
 }
 
@@ -243,9 +266,6 @@ enum LensOptics {
 /// Odlesky anamorfotu. Hodnoty vyšly z maticového výpočtu objektivu s válcovým nástavcem 2×: světlo odražené mezi
 /// dvěma válcovými plochami zůstane svisle ostré a vodorovně se rozleje do pruhu.
 enum LensFlare {
-    /// Poloviční délka pruhu od každé dvojice válcových ploch, podíl šířky obrazu.
-    private static let streaks: [Double] = [0.0763, 0.0683, 0.0803, 0.3855, 0.0442, 0.8233]
-
     struct Ghost {
         /// Kde odlesk leží: násobek polohy světla od středu obrazu.
         let place: SIMD2<Float>
@@ -269,14 +289,11 @@ enum LensFlare {
     /// Průběh pruhu od středu k okraji pro obraz široký `width` bodů. Součet přes celou šířku je 1.
     static func streakProfile(width: Int) -> [Float] {
         var profile = [Double](repeating: 0, count: width)
-        for half in streaks {
-            for i in 0..<width {
-                let x = Double(i) / Double(width)
-                // Clona je kruh, promítnutý do čáry dá půlkruhový průběh. Tečna navíc je rozptyl na sklech.
-                let u = x / half
-                profile[i] += max(1 - u * u, 0).squareRoot() / (half * Double.pi / 2)
-                    + 0.35 * exp(-x / (half * 1.6)) / (3.2 * half)
-            }
+        for i in 0..<width {
+            // Změřeno na záběrech objektivů I-Vision 2× a DZO Arcana 1,5×: krátké silné jádro, dlouhá část skoro
+            // stálého jasu s jasným koncem a slabý zbytek, který je vidět jen u slunce.
+            let x = Double(i) / Double(width), core = x / 0.08, long = x / 0.3
+            profile[i] = 0.58 * max(1 - core * core, 0).squareRoot() + pow(max(1 - long * long, 0), 0.8) + 0.05 * exp(-x / 0.5)
         }
         let sum = profile[0] + 2 * profile.dropFirst().reduce(0, +)
         return profile.map { Float($0 / sum) }

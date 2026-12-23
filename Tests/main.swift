@@ -448,6 +448,11 @@ let better = ShutterMath.join(MotionField(width: 64, height: 48, x: shiftBy(1).x
                               MotionField(width: 64, height: 48, x: shiftBy(2).x, y: shiftBy(0).y), fits)
 check("závěrka: vybere lepšího souseda", better.x[24 * 64 + 40] == 2)
 
+let weaves = (0..<2000).map { FilmWeave.at(time: Double($0) / 24, fps: 24, amount: SIMD3(1, 1, 1)) }
+let spread = (weaves.reduce(0) { $0 + $1.x * $1.x } / 2000).squareRoot(), middle = weaves.reduce(0) { $0 + $1.x } / 2000
+check("chvění: velikost a střed", spread > 0.7 && spread < 1.2 && abs(middle) < 0.15 && weaves.allSatisfy { abs($0.x) < 3.6 })
+check("chvění: stejný čas dá stejný posun", FilmWeave.at(time: 1.5, fps: 24, amount: SIMD3(1, 1, 1)) == weaves[36])
+
 // Držení telefonu
 check("držení: polohy", HoldVote.turns(SIMD3(-1, 0.05, 0.1)) == 0 && HoldVote.turns(SIMD3(0.98, 0, 0.1)) == 2
       && HoldVote.turns(SIMD3(0, -0.95, -0.2)) == 1 && HoldVote.turns(SIMD3(0.1, 0.1, -0.98)) == nil && HoldVote.turns(SIMD3(0.7, 0.7, 0)) == nil)
@@ -482,6 +487,15 @@ check("otočení: cizí soubor nechá být", MovieTurn.matrixOffset(size: 20, re
 check("zrno: převod drží neutrální", LogTarget.allCases.allSatisfy { target in
     ColorScience.fromRec709Rows(target).allSatisfy { close(Double($0.x + $0.y + $0.z), 1, 1e-5) }
 })
+
+var scopeLens = LensSettings()
+check("široký obraz: jen s anamorfotem", scopeLens.wideCrop(width: 4032, height: 3024) == nil)
+scopeLens.anamorphic = true
+check("široký obraz: 2,39:1 přes celou šířku", scopeLens.wideCrop(width: 4032, height: 3024).map {
+    $0.width == 4032 && $0.minX == 0 && close($0.width / $0.height, 2.39, 0.003) && abs($0.midY - 1512) <= 2 && Int($0.minY) % 2 == 0
+} ?? false)
+check("široký obraz: na výšku se neořezává", scopeLens.wideCrop(width: 3024, height: 4032) == nil)
+check("široký obraz: rozostření delšího objektivu", close(scopeLens.strength(equivalent: 26), scopeLens.squeeze, 1e-9))
 
 // Korekce klipu
 var warmer = ClipGrade()

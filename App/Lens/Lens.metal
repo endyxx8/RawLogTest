@@ -29,7 +29,7 @@ struct LensFilm {
     float4 red;
     float4 green;
     float4 blue;
-    float4 extra;    // x = 1, když je zrno už v záznamu a chybí jen v rozmazaných místech
+    float4 extra;    // x = 1, když je zrno už v záznamu a chybí jen v rozmazaných místech, y, z = posun obrazu v bodech, w = změna jasu
 };
 
 constexpr sampler lensSmooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
@@ -658,14 +658,24 @@ kernel void lensLights(texture2d<float> image [[texture(0)]],
 
 kernel void lensStreak(texture2d<float, access::read> in [[texture(0)]],
                        texture2d<float, access::write> out [[texture(1)]],
+                       constant LensParams &p [[buffer(0)]],
                        constant float *profile [[buffer(1)]],
                        uint2 gid [[thread_position_in_grid]]) {
     uint w = in.get_width();
     if (outside(gid, w, in.get_height())) { return; }
     float3 sum = float3(0.0f);
     for (uint x = 0; x < w; x++) {
-        uint d = x > gid.x ? x - gid.x : gid.x - x;
-        sum += in.read(uint2(x, gid.y)).xyz * profile[d];
+        float3 light = in.read(uint2(x, gid.y)).xyz;
+        if (light.x + light.y + light.z <= 0.0f) { continue; }
+        // Změřeno na skutečných anamorfotech: delší strana pruhu vede od světla přes střed obrazu.
+        float off = tanh(((float(x) + 0.5f) / float(w) - 0.5f) / 0.103f) * 0.77f;
+        float d = abs(float(x) - float(gid.x)) / (gid.x < x ? 1.0f + off : 1.0f - off);
+        if (d >= float(w - 1)) { continue; }
+        uint i = uint(d);
+        float k = mix(profile[i], profile[i + 1], d - float(i));
+        // U světla má pruh ještě jeho barvu, dál zůstane jen to, co odráží vrstva na skle.
+        float3 tint = mix(p.streak.xyz, float3(1.0f), 0.35f * (1.0f - smoothstep(0.0f, 0.35f, d / float(w))));
+        sum += light * tint * k;
     }
     out.write(float4(sum, 1.0f), gid);
 }
@@ -770,9 +780,13 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
                        texture2d<float, access::write> out [[texture(6)]],
                        constant LensParams &p [[buffer(0)]],
                        constant LensFilm &film [[buffer(1)]],
-                       uint2 gid [[thread_position_in_grid]]) {
-    if (outside(gid, out.get_width(), out.get_height())) { return; }
-    float2 size = p.size.xy, uv = (float2(gid) + 0.5f) / size;
+                       uint2 place [[thread_position_in_grid]]) {
+    if (outside(place, out.get_width(), out.get_height())) { return; }
+    float2 size = p.size.xy;
+    // Film v okénku nesedí každý snímek úplně stejně. Posun o celé body obraz nerozostří, okraj se zrcadlí.
+    int2 last = int2(size) - 1, moved = abs(int2(place) + int2(film.extra.yz));
+    uint2 gid = uint2(clamp(last - abs(last - moved), int2(0), last));
+    float2 uv = (float2(gid) + 0.5f) / size;
     float2 c = uv * 2.0f - 1.0f;
     float corner = dot(c, c) * 0.5f;
     // Válcové sklo prohýbá vodorovné linie, svislé zůstanou rovné. Přiblížení schová prázdné okraje.
@@ -792,10 +806,20 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
     }
     color *= 1.0f - p.flare.w * 0.5f * corner * corner;
     if (p.streak.w > 0.0f) {
-        float3 line = streak.sample(lensSmooth, uv, level(0.0f)).xyz * p.streak.xyz * p.streak.w;
+        float3 line = streak.sample(lensSmooth, uv, level(0.0f)).xyz * p.streak.w;
         // U samotného zdroje je pruh tak silný, že jeho střed zbělá.
         float top = max(line.x, max(line.y, line.z));
         color += line + top * top / (top + 1.5f) * mix(p.streak.xyz, float3(1.0f), 0.6f);
+    }
+    if (p.streak.w > 0.0f && p.flare.x > 0.0f) {
+        // Druhý odraz pruhu leží proti světlu přes střed obrazu, je měkčí a do tyrkysova.
+        float2 other = 0.5f - (uv - 0.5f) / 1.15f;
+        float3 twin = float3(0.0f);
+        for (int n = -3; n <= 3; n++) {
+            float k = (4.0f - abs(float(n))) / 16.0f;
+            twin += k * streak.sample(lensSmooth, other + float2(0.0f, float(n) * 0.006f), level(0.0f)).xyz;
+        }
+        color += twin * float3(0.45f, 1.25f, 1.0f) * p.streak.w * min(p.flare.x * 22.0f, 0.6f);
     }
     if (p.flare.x > 0.0f) { color += ghosts.sample(lensSmooth, uv, level(0.0f)).xyz * p.flare.x; }
     if (p.flare.y > 0.0f) {
@@ -807,10 +831,11 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
         float2 light = glow.sample(lensSmooth, uv, level(0.0f)).xy;
         color += light.x * film.amount.y * float3(1.0f, 0.30f, 0.06f) + light.y * film.amount.z + film.amount.w;
     }
+    color *= 1.0f + film.extra.w;
     float3 encoded = clamp(lensLog(color), 0.0f, 1.0f);
     if (film.amount.x > 0.0f) {
         constexpr sampler tiled(filter::linear, address::repeat);
-        float2 at = float2(gid) + 0.5f;
+        float2 at = float2(place) + 0.5f;
         float4 small = grain.sample(tiled, at * film.steps.x * film.flips.xy + film.place.xy);
         float4 large = grain.sample(tiled, at * film.steps.y * film.flips.zw + film.place.zw);
         float k = film.layers.w;
@@ -821,7 +846,7 @@ kernel void lensFinish(texture2d<float> image [[texture(0)]],
         float share = film.extra.x > 0.5f ? pixel.a : 1.0f; // kde zrno ze záznamu zůstalo, nepřidává se podruhé
         encoded = clamp(encoded + mixed * lensGrainCurve(encoded, film) * film.amount.x * share, 0.0f, 1.0f);
     }
-    out.write(float4(encoded, 1.0f), gid);
+    out.write(float4(encoded, 1.0f), place);
 }
 
 static inline float lensPack10(float code) { return clamp(rint(code), 4.0f, 1019.0f) * 64.0f / 65535.0f; }
