@@ -237,6 +237,15 @@ struct CameraSettings: Codable, Equatable {
         set { cornersChoice = newValue }
     }
 
+    /// Napodobený objektiv. Záznam zůstane čistý a ostrý, objektiv a zrno filmu se dopočítají v galerii.
+    private var lensChoice: LensSettings?
+    var lens: LensSettings {
+        get { lensChoice ?? .off }
+        set { lensChoice = newValue }
+    }
+    /// Co se z filmu zapíše rovnou do záznamu. S objektivem nic, zrno musí přijít až na rozostřený obraz.
+    var recordedFilm: FilmTexture { lens.isOn ? .off : film }
+
     /// Filmový vzhled náhledu. Do záznamu nejde, ten zůstává v logu.
     var look: String {
         get { lookChoice ?? "Blockbuster" }

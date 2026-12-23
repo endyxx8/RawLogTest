@@ -88,10 +88,10 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(look.isHittable && look.isSelected, "vybraný vzhled není vidět")
         XCTAssertTrue(export.isHittable && app.buttons["Zavřít"].isHittable, "chybí horní tlačítka")
         XCTAssertGreaterThan(group.frame.minY, export.frame.maxY, "nabídka zakrývá horní tlačítka")
-        app.buttons["Skrýt vzhledy"].tap()
+        app.buttons["Skrýt vzhled"].tap()
         XCTAssertTrue(look.waitForNonExistence(timeout: 3), "nabídka nejde zavřít")
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-sirka-bez.png"))
-        app.buttons["Zobrazit vzhledy"].tap()
+        app.buttons["Vzhled"].tap()
     }
 
     /// Celá cesta galerií: přehrát, přepnout vzhled, vyexportovat. Klipy tam nechal simulator.sh.
@@ -130,9 +130,9 @@ final class PanelTests: XCTestCase {
         sleep(1)
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/rawlog-porovnani.png"))
         compare.tap()
-        app.buttons["Skrýt vzhledy"].tap()
+        app.buttons["Skrýt vzhled"].tap()
         XCTAssertTrue(matrix.waitForNonExistence(timeout: 3), "nabídka vzhledů nejde zavřít")
-        app.buttons["Zobrazit vzhledy"].tap()
+        app.buttons["Vzhled"].tap()
         XCTAssertTrue(next.waitForExistence(timeout: 5), "nabídka vzhledů nejde otevřít")
         export.tap()
         XCTAssertTrue(app.buttons["1920"].waitForExistence(timeout: 20), "chybí nastavení exportu")

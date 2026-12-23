@@ -17,7 +17,7 @@ extension CameraFacts {
         facts.height = height
         facts.codec = s.codec == .hevc ? "\(s.codec.rawValue), \(s.megabits) Mb/s" : s.codec.rawValue
         facts.profile = s.profile.rawValue
-        facts.film = s.film == .off ? nil : s.film.rawValue
+        facts.film = s.recordedFilm == .off ? nil : s.recordedFilm.rawValue
         facts.date = Date()
         return facts
     }

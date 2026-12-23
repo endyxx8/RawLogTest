@@ -30,7 +30,9 @@ final class ExportModel: ObservableObject {
             if hasLUT { lut = try? await GalleryLUT.load() }
             let renderer = try GalleryRenderer(lut: lut)
             let canvas = GalleryCanvas(renderer: renderer, clip: clip)
-            canvas.image = try await clip.still(at: time ?? clip.duration / 2)
+            let moment = time ?? clip.duration / 2
+            canvas.time = moment
+            canvas.image = try await clip.still(at: moment)
             self.canvas = canvas
         } catch {
             problem = "Klip nejde otevřít: \(error.localizedDescription)"
@@ -128,6 +130,9 @@ struct ExportSheet: View {
     @State private var longSide = 0
     @State private var cube: URL?
     @AppStorage(LookStrength.key) private var strength = 1.0
+    @AppStorage("exportCodec") private var codec = ExportCodec.hevc
+    @State private var burnIn = false
+    private let note: ClipNote
 
     /// První je celý obraz.
     private static let shapes: [GuideAspect?] = [nil, .scope, .flat, .wide, .square, .social, .vertical]
@@ -136,12 +141,17 @@ struct ExportSheet: View {
         self.url = url
         self.hasLUT = hasLUT
         self.time = time
+        note = ClipNotes.shared[url.lastPathComponent]
         _look = State(initialValue: look)
     }
 
     private var options: ExportOptions {
-        ExportOptions(look: look, aspect: Self.shapes[shape], position: position,
-                      longSide: longSide == 0 ? nil : longSide, strength: strength)
+        var options = ExportOptions(look: look, aspect: Self.shapes[shape], position: position,
+                                    longSide: longSide == 0 ? nil : longSide, strength: strength)
+        options.codec = codec
+        options.take(note)
+        if burnIn { options.burnIn = BurnIn(name: url.lastPathComponent, note: note, fps: model.clip?.fps ?? 24) }
+        return options
     }
 
     var body: some View {
@@ -194,8 +204,8 @@ struct ExportSheet: View {
         ZStack {
             Color.black
             if let canvas = model.canvas {
-                GallerySurface(canvas: canvas, look: look, strength: strength,
-                               crop: ExportFrame(clip: canvas.clip, options: options).crop)
+                GallerySurface(canvas: canvas, look: look, grade: note.grade ?? .none, strength: strength,
+                               crop: ExportFrame(clip: canvas.clip, options: options).crop, recipe: LensRecipe(note))
             } else if model.problem == nil {
                 ProgressView()
             }
@@ -241,6 +251,21 @@ struct ExportSheet: View {
                 sizeChips(Self.sizes(frame))
                 Text(summary(clip, frame)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            group("Formát") {
+                Chips(values: ExportCodec.allCases, selected: codec, label: { $0.rawValue }, action: { codec = $0 })
+                Text(codec == .hevc ? "Malý soubor, hodí se na sdílení i do střihu."
+                                    : "Velký soubor pro střih a barvení na počítači.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Vypálit název a časový kód", isOn: $burnIn).font(.subheadline)
+            }
+            if !extras.isEmpty {
+                Label(extras.joined(separator: " · "), systemImage: "checkmark.circle")
+                    .font(.footnote).foregroundStyle(Color.accent)
+            }
+            if options.lens != nil {
+                Text("Objektiv se počítá snímek po snímku v plné kvalitě, export proto trvá výrazně déle než klip.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             mainButton("Exportovat") { model.start(url, options: options) }
         }
         .task(id: "\(look.title) \(strength)") {
@@ -249,9 +274,21 @@ struct ExportSheet: View {
             // Při tažení posuvníku se počká na konečnou hodnotu.
             try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
-            let file = await Self.writeCube(film, clip.profile, strength)
+            let file = await Self.writeCube(film, clip.profile, strength, note.grade ?? .none)
             if !Task.isCancelled { cube = file }
         }
+    }
+
+    /// Co se do exportu přenese z přehrávače.
+    private var extras: [String] {
+        var list: [String] = []
+        let lens = note.lens ?? .off
+        if lens.depth { list.append("Hloubka ostrosti") }
+        if lens.anamorphic { list.append("Anamorfot") }
+        if let film = note.film, film != FilmTexture.off.rawValue { list.append("Film \(film)") }
+        if note.grade != nil, look != .log { list.append("Barevné korekce") }
+        if note.trimStart != nil || note.trimEnd != nil { list.append("Vybraná část") }
+        return list
     }
 
     private func sizeChips(_ sizes: [Int]) -> some View {
@@ -260,12 +297,13 @@ struct ExportSheet: View {
     }
 
     /// Vybraný vzhled jako soubor, aby šly stejné barvy nasadit na log v DaVinci.
-    private nonisolated static func writeCube(_ film: FilmLook, _ profile: LogTarget, _ strength: Double) async -> URL? {
+    private nonisolated static func writeCube(_ film: FilmLook, _ profile: LogTarget, _ strength: Double,
+                                              _ grade: ClipGrade) async -> URL? {
         let share = strength < 1 ? "_\(Int((strength * 100).rounded()))" : ""
-        let name = "RawLog_\(film.fileTag)\(share)_\(profile == .appleLog ? "AppleLog" : "AppleLog2").cube"
+        let name = "RawLog_\(film.fileTag)\(share)\(grade.changesColor ? "_korekce" : "")_\(profile == .appleLog ? "AppleLog" : "AppleLog2").cube"
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         return await Task.detached(priority: .userInitiated) {
-            do { try film.cubeText(profile, strength: strength).write(to: file, atomically: true, encoding: .utf8) } catch { return nil }
+            do { try film.cubeText(profile, strength: strength, grade: grade).write(to: file, atomically: true, encoding: .utf8) } catch { return nil }
             return file
         }.value
     }
@@ -286,9 +324,9 @@ struct ExportSheet: View {
     }
 
     private func summary(_ clip: ClipSource, _ frame: ExportFrame) -> String {
-        let bytes = VideoExporter.estimatedBytes(clip: clip, frame: frame, look: look)
+        let bytes = VideoExporter.estimatedBytes(clip: clip, frame: frame, options: options)
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        return "\(frame.width) × \(frame.height) · HEVC 10bit · asi \(size)"
+        return "\(frame.width) × \(frame.height) · \(codec == .hevc ? "HEVC 10bit" : codec.rawValue) · asi \(size)"
     }
 
     // MARK: Průběh a výsledek

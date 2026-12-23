@@ -33,6 +33,13 @@ struct ClipNote: Codable, Equatable {
     var shotSize: String?
     /// Nastavení kamery při záznamu.
     var camera: CameraFacts?
+    /// Barevné korekce, napodobený objektiv a střih. Klip samotný se nemění.
+    var grade: ClipGrade?
+    var lens: LensSettings?
+    var trimStart: Double?
+    var trimEnd: Double?
+    /// Textura filmu, která se má dopočítat až na hotový obraz. Nil = je už v záznamu.
+    var film: String?
 
     /// Údaje z klapky na jeden řádek, nil = klip se točil bez ní.
     var slateText: String? {

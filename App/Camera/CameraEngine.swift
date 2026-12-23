@@ -117,6 +117,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
+    private let liveLens = LiveLens()
     let scopes = ScopeMaker()
     let microphone = Microphone()
     let gyro = GyroRecorder()
@@ -160,6 +161,7 @@ final class CameraEngine: NSObject, ObservableObject {
     var quarterTurns = 0 {
         didSet {
             monitor.quarterTurns = quarterTurns
+            liveLens.turns = quarterTurns
             scopes.quarterTurns = quarterTurns
         }
     }
@@ -328,11 +330,12 @@ final class CameraEngine: NSObject, ObservableObject {
         #endif
         let falloff = LensFalloffStore.load(lensKey)
         if falloff != lensFalloff { lensFalloff = falloff }
-        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.film,
+        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.recordedFilm,
                           denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens,
                           falloff: falloff)
         work.async { self.recipe = next }
         monitor.settings = settings
+        liveLens.update(settings)
         scopes.kind = settings.scope
     }
 
@@ -1059,13 +1062,14 @@ final class CameraEngine: NSObject, ObservableObject {
         }
 
         let exif = frame.metadata["{Exif}"] as? [String: Any]
+        if let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.doubleValue { liveLens.setEquivalent(focal) }
         probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
         // Při záznamu platí nastavení z jeho začátku.
         let corners = take?.settings.fixCorners ?? recipe.fixCorners
         let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise,
                              corners: corners && (recipe.mainLens || recipe.falloff != nil),
                              denoise: take?.settings.denoise ?? recipe.denoise,
-                             film: take?.settings.film ?? recipe.film, falloff: recipe.falloff)
+                             film: take?.settings.recordedFilm ?? recipe.film, falloff: recipe.falloff)
 
         guard gpuSlots.wait(timeout: .now()) == .success else { // dopočítá se jako vynechaný
             take?.busyGPU += 1
@@ -1110,7 +1114,11 @@ final class CameraEngine: NSObject, ObservableObject {
                           output: CVPixelBuffer?, index: Int, time: Double) {
         // Obraz jde na displej rovnou, nečeká ve frontě za zpracováním dalšího snímku.
         if case .success(let frame) = result {
-            monitor.publish(frame, time: time)
+            // Napodobený objektiv se počítá déle než snímek, do náhledu proto přijde o chvilku později.
+            let monitor = self.monitor
+            if take != nil || !liveLens.take(frame, time: time, done: { monitor.publish($0, time: 0) }) {
+                monitor.publish(frame, time: time)
+            }
             scopes.look(at: frame)
             spot.look(at: frame)
         }
@@ -1163,7 +1171,7 @@ final class CameraEngine: NSObject, ObservableObject {
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
                 + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"
-                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")
+                + (s.recordedFilm == .off ? "" : ", film: \(s.recordedFilm.rawValue)")
                 + (s.squeeze.isOn ? ", nasazený anamorfot \(s.squeeze.rawValue), narovnat ve střižně" : "")),
             audioSettings: take.audioSettings, pixelAspect: s.squeeze.isOn ? s.squeeze.pixelAspect : nil)
         take.recorder = recorder
@@ -1177,6 +1185,11 @@ final class CameraEngine: NSObject, ObservableObject {
         var note = s.slate.on ? s.slate.note : ClipNote()
         if s.monitor == .film { note.look = s.look }
         note.camera = take.facts
+        if s.lens.isOn {
+            // Záznam je čistý, galerie rozostření, odlesky i zrno dopočítá podle poznámky.
+            note.lens = s.lens
+            note.film = s.film.rawValue
+        }
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }
         writing.async { self.audioTarget = recorder }

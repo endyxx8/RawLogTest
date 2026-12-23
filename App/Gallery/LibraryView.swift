@@ -10,6 +10,7 @@ struct LibraryView: View {
     @State private var describing: PlayableClip?
     @State private var inspecting: PlayableClip?
     @State private var onlyGood = false
+    @State private var dailies = false
     @ObservedObject var notes = ClipNotes.shared
 
     private var shown: [URL] {
@@ -78,11 +79,22 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     let unsaved = engine.clips.filter { !engine.savedClips.contains($0.lastPathComponent) }
-                    if unsaved.count > 1 { Button("Uložit vše do Fotek") { engine.saveToPhotos(unsaved) } }
+                    if engine.clips.count > 1 {
+                        Menu {
+                            if unsaved.count > 1 {
+                                Button("Uložit vše do Fotek", systemImage: "square.and.arrow.down") { engine.saveToPhotos(unsaved) }
+                            }
+                            Button("Denní práce", systemImage: "film.stack") { dailies = true }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel("Hromadné akce")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) { Button("Hotovo") { dismiss() } }
             }
             .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
+            .sheet(isPresented: $dailies) { DailiesSheet(clips: engine.clips, hasLUT: engine.lutName != nil) }
             .sheet(item: $describing) { ClipNoteSheet(name: $0.url.lastPathComponent) }
             .sheet(item: $inspecting) { CameraFactsSheet(name: $0.url.lastPathComponent) }
             .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil,

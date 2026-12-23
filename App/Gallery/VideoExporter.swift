@@ -1,6 +1,14 @@
 import AVFoundation
 import VideoToolbox
 
+/// Do čeho se export ukládá.
+enum ExportCodec: String, CaseIterable, Identifiable {
+    case hevc = "HEVC"
+    case proRes = "ProRes 422 HQ"
+
+    var id: String { rawValue }
+}
+
 struct ExportOptions: Equatable {
     var look = GalleryLook.rec709
     /// nil = celý obraz
@@ -11,6 +19,26 @@ struct ExportOptions: Equatable {
     var longSide: Int?
     /// Síla vzhledu, 1 = celý.
     var strength = 1.0
+    var codec = ExportCodec.hevc
+    /// Barevné korekce klipu. Do logu se nezapíšou, ten je pro další úpravy.
+    var grade = ClipGrade.none
+    /// Napodobený objektiv a textura filmu, nil = obraz tak, jak se natočil.
+    var lens: LensRecipe?
+    /// Od kdy do kdy v sekundách, nil = celý klip.
+    var range: ClosedRange<Double>?
+    /// Popisek pro denní práce.
+    var burnIn: BurnIn?
+
+    /// Všechno, co si klip pamatuje z přehrávače.
+    mutating func take(_ note: ClipNote) {
+        grade = note.grade ?? .none
+        let recipe = LensRecipe(note)
+        lens = recipe.isNeeded ? recipe : nil
+        if note.trimStart != nil || note.trimEnd != nil {
+            let start = max(note.trimStart ?? 0, 0)
+            range = start...max(note.trimEnd ?? .greatestFiniteMagnitude, start)
+        }
+    }
 }
 
 /// Rozměry exportu. Všechno je v pixelech vzpřímeného obrazu a sudé, jak to chce 4:2:0.
@@ -74,7 +102,7 @@ enum VideoExporter {
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
         let clip = try await ClipSource.load(url)
         let frame = ExportFrame(clip: clip, options: options)
-        try checkSpace(estimatedBytes(clip: clip, frame: frame, look: options.look))
+        try checkSpace(estimatedBytes(clip: clip, frame: frame, options: options))
         var cube = lut
         if options.look == .lut, cube == nil { cube = try await GalleryLUT.load() }
 
@@ -82,7 +110,14 @@ enum VideoExporter {
         guard let video = try await asset.loadTracks(withMediaType: .video).first else {
             throw SimpleError("V souboru není obraz")
         }
-        let range = try await video.load(.timeRange)
+        var range = try await video.load(.timeRange)
+        if let wanted = options.range {
+            let part = CMTimeRange(start: CMTime(seconds: wanted.lowerBound, preferredTimescale: 60000),
+                                   end: CMTime(seconds: min(wanted.upperBound, 86400), preferredTimescale: 60000))
+            let shared = range.intersection(part)
+            guard shared.duration.seconds > 0.01 else { throw SimpleError("Vybraná část klipu je prázdná") }
+            range = shared
+        }
         // Popis v originálu mluví o logu, do hotového videa nepatří. Datum natočení ano.
         let allFileItems: [AVMetadataItem] = (try? await asset.load(.metadata)) ?? []
         let fileItems = allFileItems.filter { item in
@@ -100,8 +135,8 @@ enum VideoExporter {
         let result = folder.appendingPathComponent(fileName(url, options: options))
         do {
             let job = try ExportJob(
-                asset: asset, clip: clip, frame: frame, look: options.look, strength: options.strength, lut: cube, output: result,
-                video: video, end: range.end, sound: sound,
+                asset: asset, clip: clip, frame: frame, options: options, lut: cube, output: result,
+                video: video, range: range, sound: sound,
                 fileItems: fileItems, trackItems: videoItems, progress: progress)
             try await withTaskCancellationHandler {
                 try await job.run()
@@ -119,6 +154,10 @@ enum VideoExporter {
     /// RawLog_2026-12-20_01-34-07_AppleLog2.mov -> RawLog_2026-12-20_01-34-07_Rec709_2.39x1.mov
     private static func fileName(_ url: URL, options: ExportOptions) -> String {
         var name = url.deletingPathExtension().lastPathComponent
+        if options.lens?.settings.isOn == true {
+            // Název logu musí zůstat na konci, podle něj se pozná klip bez značky.
+            name.insert(contentsOf: "_Objektiv", at: name.range(of: "_AppleLog")?.lowerBound ?? name.endIndex)
+        }
         if options.look != .log {
             for tag in ["_AppleLog2", "_AppleLog"] where name.hasSuffix(tag) { name.removeLast(tag.count) }
             name += "_" + (options.look.filmLook?.fileTag ?? (options.look == .lut ? "LUT" : "Rec709"))
@@ -136,15 +175,23 @@ enum VideoExporter {
     }
 
     /// Log potřebuje víc dat, ve střihu se s ním bude ještě pracovat.
-    static func bitRate(clip: ClipSource, frame: ExportFrame, look: GalleryLook) -> Int {
+    static func bitRate(clip: ClipSource, frame: ExportFrame, options: ExportOptions) -> Int {
         let pixels = Double(frame.width * frame.height) * clip.fps
-        let perPixel = look == .log ? 1.0 : 0.35
-        let highest = look == .log ? 400e6 : 120e6
-        return Int(min(max(pixels * perPixel, 12e6), highest))
+        // Z tabulek Applu: 220 Mb/s pro 1920 × 1080 a 29,97 snímku.
+        if options.codec == .proRes { return Int(pixels * 3.54) }
+        let log = options.look == .log
+        // Dopočítané zrno je drobná kresba v každém snímku, na tu musí zbýt místo.
+        let grain = options.lens.map { !$0.texture.baked && $0.texture.film != .off } ?? false
+        return Int(min(max(pixels * (log ? 1.0 : grain ? 0.5 : 0.35), 12e6), log ? 400e6 : grain ? 160e6 : 120e6))
     }
 
-    static func estimatedBytes(clip: ClipSource, frame: ExportFrame, look: GalleryLook) -> Int64 {
-        Int64(Double(bitRate(clip: clip, frame: frame, look: look)) * clip.duration / 8)
+    static func seconds(clip: ClipSource, options: ExportOptions) -> Double {
+        guard let range = options.range else { return clip.duration }
+        return max(min(range.upperBound, clip.duration) - range.lowerBound, 0)
+    }
+
+    static func estimatedBytes(clip: ClipSource, frame: ExportFrame, options: ExportOptions) -> Int64 {
+        Int64(Double(bitRate(clip: clip, frame: frame, options: options)) * seconds(clip: clip, options: options) / 8)
     }
 
     private static func checkSpace(_ needed: Int64) throws {
@@ -178,11 +225,14 @@ private final class ExportJob: @unchecked Sendable {
 
     private let clip: ClipSource
     private let frame: ExportFrame
-    private let look: GalleryLook
-    private let strength: Double
-    private let end: CMTime
+    private let options: ExportOptions
+    private let range: CMTimeRange
     private let progress: @Sendable (Double) -> Void
     private let renderer: GalleryRenderer
+    /// Napodobený objektiv se počítá před barvami, v plném rozlišení klipu.
+    private let lens: LensRenderer?
+    private let labels: BurnInMaker?
+    private var optic: CVPixelBuffer?
     private let reader: AVAssetReader
     private let source: AVAssetReaderTrackOutput
     private let writer: AVAssetWriter
@@ -195,18 +245,20 @@ private final class ExportJob: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
 
-    init(asset: AVAsset, clip: ClipSource, frame: ExportFrame, look: GalleryLook, strength: Double, lut: CubeLUT?,
-         output: URL,
-         video track: AVAssetTrack, end: CMTime, sound tracks: [(track: AVAssetTrack, format: CMFormatDescription)],
+    init(asset: AVAsset, clip: ClipSource, frame: ExportFrame, options: ExportOptions, lut: CubeLUT?, output: URL,
+         video track: AVAssetTrack, range: CMTimeRange, sound tracks: [(track: AVAssetTrack, format: CMFormatDescription)],
          fileItems: [AVMetadataItem], trackItems: [AVMetadataItem],
          progress: @escaping @Sendable (Double) -> Void) throws {
         self.clip = clip
         self.frame = frame
-        self.look = look
-        self.strength = strength
-        self.end = end
+        self.options = options
+        self.range = range
         self.progress = progress
-        renderer = try GalleryRenderer(lut: look == .lut ? lut : nil)
+        let look = options.look
+        let made = try GalleryRenderer(lut: look == .lut ? lut : nil)
+        renderer = made
+        lens = options.lens == nil ? nil : try LensRenderer()
+        labels = options.burnIn.flatMap { BurnInMaker($0, width: frame.width, height: frame.height, device: made.device) }
 
         // AVAssetReader vrací pixely ze souboru bez převodu barev, na rozdíl od AVVideoComposition.
         reader = try AVAssetReader(asset: asset)
@@ -214,12 +266,14 @@ private final class ExportJob: @unchecked Sendable {
         source.alwaysCopiesSampleData = false
         guard reader.canAdd(source) else { throw SimpleError("Klip nejde přečíst") }
         reader.add(source)
+        reader.timeRange = range
 
         writer = try AVAssetWriter(outputURL: output, fileType: .mov)
         writer.shouldOptimizeForNetworkUse = true
         writer.metadata = fileItems
 
-        let format = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        let format = options.codec == .proRes ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+                                             : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
         let attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: format,
             kCVPixelBufferWidthKey as String: frame.width,
@@ -238,17 +292,19 @@ private final class ExportJob: @unchecked Sendable {
 
         let rate = max(1, Int(clip.fps.rounded()))
         var settings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoCodecKey: options.codec == .proRes ? AVVideoCodecType.proRes422HQ : AVVideoCodecType.hevc,
             AVVideoWidthKey: frame.width,
             AVVideoHeightKey: frame.height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: VideoExporter.bitRate(clip: clip, frame: frame, look: look),
+        ]
+        if options.codec == .hevc {
+            settings[AVVideoCompressionPropertiesKey] = [
+                AVVideoAverageBitRateKey: VideoExporter.bitRate(clip: clip, frame: frame, options: options),
                 AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String,
                 AVVideoExpectedSourceFrameRateKey: rate,
                 AVVideoMaxKeyFrameIntervalKey: rate,
                 AVVideoAllowFrameReorderingKey: false,
-            ] as [String: Any],
-        ]
+            ] as [String: Any]
+        }
         if look != .log {
             // Shoduje se se značkou na snímcích, takže se nic nepřepočítává.
             settings[AVVideoColorPropertiesKey] = [
@@ -283,6 +339,7 @@ private final class ExportJob: @unchecked Sendable {
             }
             writer.add(input)
             soundReader.add(soundOutput)
+            soundReader.timeRange = range
             sound.append(Sound(reader: soundReader, output: soundOutput, input: input))
         }
     }
@@ -324,7 +381,7 @@ private final class ExportJob: @unchecked Sendable {
             guard item.reader.startReading() else { throw item.reader.error ?? SimpleError("Zvuk nejde přečíst") }
         }
         guard writer.startWriting() else { throw writer.error ?? SimpleError("Zápis nejde spustit") }
-        writer.startSession(atSourceTime: .zero)
+        writer.startSession(atSourceTime: range.start)
 
         var videoDone = false
         var idle = 0
@@ -350,7 +407,7 @@ private final class ExportJob: @unchecked Sendable {
         }
         guard frames > 0 else { throw SimpleError("V klipu není žádný snímek") }
 
-        writer.endSession(atSourceTime: end)
+        writer.endSession(atSourceTime: range.end)
         let finished = DispatchSemaphore(value: 0)
         writer.finishWriting { finished.signal() }
         finished.wait()
@@ -372,15 +429,25 @@ private final class ExportJob: @unchecked Sendable {
         var created: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &created)
         guard let buffer = created else { throw SimpleError("Málo paměti") }
-        Self.tag(buffer, look: look, profile: clip.profile)
-        try renderer.export(image, clip: clip, look: look, strength: strength, crop: frame.crop, into: buffer)
-
+        Self.tag(buffer, look: options.look, profile: clip.profile)
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        var picture = image
+        if let lens, let recipe = options.lens {
+            let made = try optic ?? LensRenderer.buffer(clip.width, clip.height, is420: clip.is420)
+            optic = made
+            try lens.render(image, clip: clip, settings: recipe.settings, equivalent: recipe.equivalent, texture: recipe.texture,
+                            time: time.seconds, quality: .full, into: made)
+            picture = made
+        }
+        try renderer.export(picture, clip: clip, look: options.look, grade: options.grade, strength: options.strength,
+                            crop: frame.crop, label: labels?.label(at: time.seconds), into: buffer)
+
         guard adaptor.append(buffer, withPresentationTime: time) else {
             throw writer.error ?? SimpleError("Snímek nejde zapsat")
         }
         frames += 1
-        let share = end.seconds > 0 ? min(max(time.seconds / end.seconds, 0), 0.99) : 0
+        let length = range.duration.seconds
+        let share = length > 0 ? min(max((time - range.start).seconds / length, 0), 0.99) : 0
         if share - reported >= 0.005 {
             reported = share
             progress(share)

@@ -91,6 +91,19 @@ kernel void lensLoad(texture2d<float> luma [[texture(0)]],
     out.write(float4(sum / float(taps * taps), 1.0f), gid);
 }
 
+// Totéž pro živý náhled, kde už obraz v logu na GPU je.
+kernel void lensLoadLog(texture2d<float> image [[texture(0)]],
+                        texture2d<float, access::write> out [[texture(1)]],
+                        constant LensParams &p [[buffer(0)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+    if (outside(gid, out.get_width(), out.get_height())) { return; }
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 stored = p.stored.xy, upright = (p.layout.x & 1u) == 1u ? stored.yx : stored;
+    float2 at = lensToStored((float2(gid) + 0.5f) * upright / p.size.xy, stored, p.layout.x);
+    float3 code = clamp(image.sample(smooth, at / stored).xyz, 0.0f, 1.0f);
+    out.write(float4(lensLinear(code.x), lensLinear(code.y), lensLinear(code.z), 1.0f), gid);
+}
+
 // Poloviční obraz a nejjasnější místo v něm.
 kernel void lensHalf(texture2d<float> in [[texture(0)]],
                      texture2d<float, access::write> out [[texture(1)]],
@@ -675,4 +688,14 @@ kernel void lensPack(texture2d<float, access::read> rgb [[texture(0)]],
     float luma = lensLuma(mean);
     chromaOut.write(float4(lensPack10(512.0f + 896.0f * (mean.z - luma) / 1.8814f),
                            lensPack10(512.0f + 896.0f * (mean.x - luma) / 1.4746f), 0.0f, 0.0f), gid);
+}
+
+// Vzpřímený log zpátky do otočení senzoru pro živý náhled.
+kernel void lensTurnBack(texture2d<float, access::read> rgb [[texture(0)]],
+                         texture2d<float, access::write> out [[texture(1)]],
+                         constant LensParams &p [[buffer(0)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    uint2 stored = uint2(out.get_width(), out.get_height());
+    if (outside(gid, stored.x, stored.y)) { return; }
+    out.write(float4(rgb.read(lensUpright(gid, stored, p.layout.x)).xyz, 1.0f), gid);
 }

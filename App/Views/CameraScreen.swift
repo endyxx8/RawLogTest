@@ -18,7 +18,7 @@ extension Color {
 
 /// Která lišta je otevřená nad spodním okrajem obrazu.
 enum Panel: Equatable {
-    case shutter, iso, white, focus, guide, view, presets, slate, ghost
+    case shutter, iso, white, focus, guide, view, presets, slate, ghost, lens
 }
 
 struct CameraScreen: View {
@@ -213,10 +213,10 @@ struct CameraScreen: View {
         if tall {
             VStack(alignment: .leading, spacing: 8) {
                 slateButton
-                HStack(spacing: 8) { filmButton; ghostButton; sequenceButton }
+                HStack(spacing: 8) { filmButton; lensButton; ghostButton; sequenceButton }
             }
         } else {
-            HStack(spacing: 8) { filmButton; ghostButton; sequenceButton; slateButton }
+            HStack(spacing: 8) { filmButton; lensButton; ghostButton; sequenceButton; slateButton }
         }
     }
 
@@ -263,12 +263,19 @@ struct CameraScreen: View {
         if engine.loupe { Badge("Lupa 3×", color: .accent) }
         if engine.settings.falseColor { Badge(engine.settings.zones ? "EV zóny" : "False color", color: .accent) }
         if engine.settings.squeeze.isOn { Badge("Nasazený anamorfot \(engine.settings.squeeze.rawValue)") }
+        if engine.settings.lens.isOn { Badge(lensText, color: .accent) }
         if let warning = engine.speedWarning { Badge(warning, color: .orange) }
     }
 
     /// Volné místo jinak ukazuje stavový řádek.
     @ViewBuilder private var spaceWarning: some View {
         if let minutes = engine.freeMinutes, minutes < 5 { Badge("Zbývá \(minutes) min", color: .red) }
+    }
+
+    private var lensText: String {
+        let lens = engine.settings.lens
+        let parts = [lens.depth ? String(format: "f/%.1f", lens.aperture) : nil, lens.anamorphic ? "Anamorfot" : nil]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 
     private var guideText: String {
@@ -297,6 +304,10 @@ struct CameraScreen: View {
         let fx = Double(size.width * scale) / Double(engine.rawSize.width)
         let fy = Double(size.height * scale) / Double(engine.rawSize.height)
         engine.focus(at: CGPoint(x: 0.5 + (turned.x - 0.5) * fx, y: 0.5 + (turned.y - 0.5) * fy))
+        if engine.settings.lens.depth {
+            // Napodobený objektiv ostří na stejné místo jako kamera, obličej poblíž bude sledovat.
+            engine.settings.lens.keys = [FocusKey(x: u, y: v)]
+        }
         focusPoint = point
         focusID += 1
         let id = focusID
@@ -404,6 +415,23 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .disabled(engine.isRecording)
         .accessibilityLabel("Film, \(film.rawValue)")
+    }
+
+    /// Napodobený objektiv: hloubka ostrosti a anamorfot.
+    private var lensButton: some View {
+        let lens = engine.settings.lens
+        return Button { withAnimation(.easeOut(duration: 0.15)) { panel = panel == .lens ? nil : .lens } } label: {
+            Image(systemName: "camera.aperture")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(lens.isOn ? Color.accent : Color.white)
+                .frame(width: 40, height: 36)
+                .background(Color.black.opacity(0.6), in: Capsule())
+                .contentShape(Rectangle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .disabled(engine.isRecording)
+        .accessibilityLabel("Objektiv")
+        .accessibilityValue(lens.isOn ? "zapnutý" : "vypnutý")
     }
 
     private var formatText: String {
@@ -660,6 +688,7 @@ struct CameraScreen: View {
                 case .presets: PresetsPanel(engine: engine) { closePanel() }
                 case .slate: SlatePanel(settings: $engine.settings) { showShots = true }
                 case .ghost: GhostPanel(ghost: ghost)
+                case .lens: LiveLensPanel(engine: engine)
                 }
                 Button { closePanel() } label: {
                     Image(systemName: "xmark")

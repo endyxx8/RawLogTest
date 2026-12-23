@@ -175,7 +175,7 @@ kernel void galleryRender(texture2d<float> luma [[texture(0)]],
 
 static inline float galleryPack10(float code) { return clamp(rint(code), 4.0f, 1019.0f) * 64.0f / 65535.0f; }
 
-// 2. průchod: RGB -> YCbCr 4:2:0 ve video rozsahu, matice podle Kr a Kb
+// 2. průchod: RGB -> YCbCr 4:2:0 nebo 4:2:2 ve video rozsahu, matice podle Kr a Kb
 kernel void galleryPack(texture2d<float, access::read> rgb [[texture(0)]],
                         texture2d<float, access::write> lumaOut [[texture(1)]],
                         texture2d<float, access::write> chromaOut [[texture(2)]],
@@ -188,9 +188,10 @@ kernel void galleryPack(texture2d<float, access::read> rgb [[texture(0)]],
     uint right = min(x + 1u, rgb.get_width() - 1u);
     uint left = x == 0u ? 0u : x - 1u;
 
+    uint rows = max(lumaOut.get_height() / chromaOut.get_height(), 1u);
     float3 sum = float3(0.0f);
-    for (uint i = 0; i < 2u; i++) {
-        uint y = gid.y * 2u + i;
+    for (uint i = 0; i < rows; i++) {
+        uint y = gid.y * rows + i;
         float3 a = rgb.read(uint2(left, y)).xyz;
         float3 b = rgb.read(uint2(x, y)).xyz;
         float3 c = rgb.read(uint2(right, y)).xyz;
@@ -198,7 +199,7 @@ kernel void galleryPack(texture2d<float, access::read> rgb [[texture(0)]],
         lumaOut.write(float4(galleryPack10(64.0f + 876.0f * dot(weights, c))), uint2(x + 1u, y));
         sum += 0.25f * a + 0.5f * b + 0.25f * c; // barva leží na levém pixelu dvojice
     }
-    float3 mean = sum * 0.5f;
+    float3 mean = sum / float(rows);
     float y = dot(weights, mean);
     float cb = 512.0f + 896.0f * (mean.z - y) / (2.0f * (1.0f - kb));
     float cr = 512.0f + 896.0f * (mean.x - y) / (2.0f * (1.0f - kr));

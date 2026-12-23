@@ -17,11 +17,19 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Sítě pro hloubku a vlasy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download modely -R "$GITHUB_REPOSITORY" -p modely.zip -D /tmp
+          mkdir -p App/Lens/Modely
+          unzip -q /tmp/modely.zip -d App/Lens/Modely
       - name: Test barevných výpočtů
         run: |
           swiftc -O App/Pipeline/ColorScience.swift App/Pipeline/Scopes.swift App/Pipeline/GreyCard.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
             App/Pipeline/TimecodeMath.swift App/Projects/ShotList.swift App/Gallery/CameraFacts.swift App/Gallery/CameraReport.swift \
             App/Camera/GyroLog.swift App/Camera/Anamorphic.swift App/Camera/FocusMarks.swift App/Pipeline/LensFalloff.swift App/Pipeline/ExposureZones.swift \
+            App/Gallery/ClipGrade.swift App/Gallery/OwnLooks.swift App/Gallery/LookMaker.swift App/Lens/LensSettings.swift App/Lens/LensLayers.swift \
             Tests/FilmLookReference.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
       - name: Sestavení
@@ -39,6 +47,7 @@ jobs:
         with:
           name: RawLog
           path: RawLog.ipa
+          retention-days: 3
           if-no-files-found: error
 
   # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
@@ -53,6 +62,13 @@ jobs:
         run: |
           command -v xcodegen || brew install xcodegen
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Sítě pro hloubku a vlasy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download modely -R "$GITHUB_REPOSITORY" -p modely.zip -D /tmp
+          mkdir -p App/Lens/Modely
+          unzip -q /tmp/modely.zip -d App/Lens/Modely
       - name: Sestavení a zkouška
         run: bash Tests/simulator.sh
       - uses: actions/upload-artifact@v4
@@ -60,3 +76,4 @@ jobs:
         with:
           name: Simulator
           path: shots
+          retention-days: 3

@@ -1,6 +1,7 @@
 import CoreVideo
 import Metal
 import MetalKit
+import QuartzCore
 import SwiftUI
 import simd
 
@@ -95,7 +96,7 @@ final class GalleryRenderer {
         encoder.setViewport(MTLViewport(originX: Double((screen.width - width) / 2),
                                         originY: Double((screen.height - height) / 2),
                                         width: Double(width), height: Double(height), znear: 0, zfar: 1))
-        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: Self.scaled(crop, image, clip), width: Double(width), height: Double(height))
         p.extra.x = Float(strength)
         p.extra.y = Float(split ?? 0)
         encoder.setRenderPipelineState(display)
@@ -125,7 +126,7 @@ final class GalleryRenderer {
         guard let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
             throw SimpleError("Nejde připravit práci pro GPU")
         }
-        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: Self.scaled(crop, image, clip), width: Double(width), height: Double(height))
         p.extra.x = Float(strength)
         if let label {
             p.label = SIMD4<Float>(Float(label.x), Float(label.y), Float(label.texture.width), Float(label.texture.height))
@@ -169,7 +170,7 @@ final class GalleryRenderer {
               let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
             return nil
         }
-        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: Self.scaled(crop, image, clip), width: Double(width), height: Double(height))
         p.extra.x = Float(strength)
         encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
         encoder.setComputePipelineState(render)
@@ -198,13 +199,20 @@ final class GalleryRenderer {
     /// Tabulka barev pro daný vzhled. Filmové se počítají, až když jsou potřeba.
     private func table(_ look: GalleryLook, _ clip: ClipSource) -> MTLTexture {
         guard let film = look.filmLook else { return lut }
-        let key = film.name + clip.profile.rawValue
+        // U vlastních vzhledů se po smazání může stejný název vrátit s jinými barvami.
+        let key = "\(film.name) \(clip.profile.rawValue) \(film.exposure) \(film.contrast) \(film.balance)"
         if let ready = films[key] { return ready }
         guard let made = try? Self.makeLUT(size: cubeSize, values: film.cube(clip.profile, size: cubeSize),
                                            device: device) else { return lut }
         if cubeSize > 33, films.count >= 8 { films = [:] } // velká tabulka má přes 2 MB
         films[key] = made
         return made
+    }
+
+    /// Snímek z objektivu může být menší než klip, výřez se zmenší s ním.
+    private static func scaled(_ crop: CGRect, _ image: CVPixelBuffer, _ clip: ClipSource) -> CGRect {
+        let share = CGFloat(CVPixelBufferGetWidth(image)) / CGFloat(max(clip.width, 1))
+        return share == 1 ? crop : crop.applying(CGAffineTransform(scaleX: share, y: share))
     }
 
     private static func params(clip: ClipSource, look: GalleryLook, grade: ClipGrade, crop: CGRect,
@@ -312,10 +320,36 @@ final class GalleryCanvas: NSObject {
     var split: Double? { didSet { if split != oldValue { changed = true } } }
     /// Výřez ve vzpřímených pixelech klipu, nil = celý obraz.
     var crop: CGRect? { didSet { if crop != oldValue { changed = true } } }
-    var image: CVPixelBuffer? { didSet { changed = true } }
+    var image: CVPixelBuffer? {
+        didSet {
+            changed = true
+            stale = true
+        }
+    }
+    /// Čas snímku v klipu.
+    var time = 0.0
+    /// Napodobený objektiv a dopočítaná textura filmu.
+    var recipe = LensRecipe() {
+        didSet {
+            guard recipe != oldValue else { return }
+            stale = true
+            changed = true
+        }
+    }
     /// Přehrávač tudy dodává nové snímky, nil znamená beze změny.
-    var pull: (@MainActor () -> CVPixelBuffer?)?
+    var pull: (@MainActor () -> (image: CVPixelBuffer, time: Double)?)?
+    /// Jestli klip běží. Přesný výpočet objektivu počká na zastavení.
+    var isMoving: (@MainActor () -> Bool)?
+    /// Kam objektiv ostří, nebo proč se nepovedl.
+    var report: (@MainActor (Result<LensReadout, Error>) -> Void)?
+
     private var changed = true
+    private let stage = LensStage()
+    private var lensed: CVPixelBuffer?
+    private var stale = true
+    private var busy = false
+    private var exact = false
+    private var asked = 0.0
 
     init(renderer: GalleryRenderer, clip: ClipSource) {
         self.renderer = renderer
@@ -324,16 +358,72 @@ final class GalleryCanvas: NSObject {
     }
 
     func refresh() { changed = true }
+
+    /// Snímek tak, jak je právě vidět, ale ještě bez barev.
+    var shown: CVPixelBuffer? { recipe.isNeeded ? lensed ?? image : image }
+
+    /// Nejdřív rychlý výsledek, a když se obraz zastaví, spočítá se znovu pořádně.
+    private func updateLens() {
+        guard recipe.isNeeded, let image else {
+            lensed = nil
+            return
+        }
+        guard !busy else { return }
+        let moving = isMoving?() ?? false, now = CACurrentMediaTime()
+        let precise: Bool
+        if stale {
+            precise = false
+        } else if !exact, !moving, now - asked > 0.25 {
+            precise = true
+        } else {
+            return
+        }
+        stale = false
+        exact = precise
+        busy = true
+        asked = now
+        let wanted = recipe
+        stage.run(image, clip: clip, time: time, recipe: wanted, quality: precise ? .full : .fast,
+                  long: precise ? LensRenderer.stillLong : LensRenderer.movingLong, fresh: precise || !moving) { [weak self] result in
+            guard let self else { return }
+            self.busy = false
+            switch result {
+            case .success(let made):
+                guard self.recipe.isNeeded else { return }
+                self.lensed = made.0
+                self.changed = true
+                self.report?(.success(made.1))
+            case .failure(let error):
+                self.exact = true // znovu se zkusí až s dalším snímkem
+                self.report?(.failure(error))
+            }
+        }
+    }
+
+    /// Právě zobrazený snímek v plné velikosti klipu, pro uložení fotky.
+    func fullFrame() async throws -> CVPixelBuffer {
+        guard let image else { throw SimpleError("Není co uložit") }
+        guard recipe.isNeeded else { return image }
+        return try await withCheckedThrowingContinuation { done in
+            stage.run(image, clip: clip, time: time, recipe: recipe, quality: .full, long: nil, fresh: true) { result in
+                done.resume(with: result.map { $0.0 })
+            }
+        }
+    }
 }
 
 extension GalleryCanvas: MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { changed = true }
 
     func draw(in view: MTKView) {
-        if let fresh = pull?() { image = fresh }
-        guard changed, let image else { return }
+        if let fresh = pull?() {
+            time = fresh.time
+            image = fresh.image
+        }
+        updateLens()
+        guard changed, let shown else { return }
         let whole = CGRect(x: 0, y: 0, width: clip.uprightWidth, height: clip.uprightHeight)
-        if renderer.draw(image, clip: clip, look: look, grade: grade, strength: strength, split: split,
+        if renderer.draw(shown, clip: clip, look: look, grade: grade, strength: strength, split: split,
                          crop: crop ?? whole, in: view) {
             changed = false
         }
@@ -347,6 +437,7 @@ struct GallerySurface: UIViewRepresentable {
     var strength = 1.0
     var split: Double?
     var crop: CGRect?
+    var recipe = LensRecipe()
 
     func makeUIView(context: Context) -> MTKView {
         // Stejné nastavení jako živý náhled, aby i displej ukázal stejné barvy.
@@ -364,5 +455,6 @@ struct GallerySurface: UIViewRepresentable {
         canvas.strength = strength
         canvas.split = split
         canvas.crop = crop
+        canvas.recipe = recipe
     }
 }

@@ -11,8 +11,8 @@ private actor ThumbMaker {
         renderer = try GalleryRenderer(lut: lut, cubeSize: 33)
     }
 
-    func make(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook) -> CGImage? {
-        renderer.thumbnail(image, clip: clip, look: look, width: 192, height: 120)
+    func make(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, grade: ClipGrade) -> CGImage? {
+        renderer.thumbnail(image, clip: clip, look: look, grade: grade, width: 192, height: 120)
     }
 }
 
@@ -22,12 +22,12 @@ private final class LookThumbs: ObservableObject {
     private var maker: ThumbMaker?
 
     func update(_ looks: [GalleryLook], canvas: GalleryCanvas, hasLUT: Bool) async {
-        guard let image = canvas.image else { return }
+        guard let image = canvas.shown else { return }
         if maker == nil { maker = try? await ThumbMaker(hasLUT: hasLUT) }
         guard let maker else { return }
         for look in looks {
             if Task.isCancelled { return }
-            if let small = await maker.make(image, clip: canvas.clip, look: look) { images[look.id] = small }
+            if let small = await maker.make(image, clip: canvas.clip, look: look, grade: canvas.grade) { images[look.id] = small }
         }
     }
 }
@@ -47,6 +47,9 @@ struct LookPicker: View {
     @AppStorage(LookStrength.key) private var strength = 1.0
     @Environment(\.verticalSizeClass) private var height
     @StateObject private var thumbs = LookThumbs()
+    @State private var making = false
+    /// Přidání a smazání vlastního vzhledu překreslí nabídku.
+    @State private var ownVersion = 0
 
     init(canvas: GalleryCanvas?, hasLUT: Bool, moment: String, look: Binding<GalleryLook>,
          compare: Binding<Bool>? = nil) {
@@ -82,7 +85,16 @@ struct LookPicker: View {
             ScrollViewReader { place in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(shownLooks(group)) { tile($0).id($0.id) }
+                        ForEach(shownLooks(group)) { item in
+                            if group == .film(.own) {
+                                tile(item).id(item.id).contextMenu {
+                                    Button("Smazat vzhled", systemImage: "trash", role: .destructive) { remove(item) }
+                                }
+                            } else {
+                                tile(item).id(item.id)
+                            }
+                        }
+                        if group == .film(.own) { newTile }
                     }
                     .padding(2)
                 }
@@ -103,7 +115,13 @@ struct LookPicker: View {
             // Po odebrání posledního oblíbeného by skupina zůstala prázdná.
             if shownLooks(group).isEmpty { group = LookGroup(look) }
         }
-        .task(id: "\(group.title) \(moment)") {
+        .sheet(isPresented: $making) {
+            OwnLookMaker { new in
+                ownVersion += 1
+                look = .film(new)
+            }
+        }
+        .task(id: "\(group.title) \(moment) \(ownVersion)") {
             guard let canvas else { return }
             // Při tažení po časové ose se počká, až se prst zastaví.
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -140,6 +158,27 @@ struct LookPicker: View {
                 .accessibilityAddTraits(compare.wrappedValue ? .isSelected : [])
             }
         }
+    }
+
+    private func remove(_ item: GalleryLook) {
+        if look == item { look = .rec709 }
+        OwnLooks.remove(item.title)
+        ownVersion += 1
+        group = .film(.own)
+    }
+
+    private var newTile: some View {
+        Button { making = true } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "plus").font(.title2)
+                    .frame(width: low ? 70 : 88, height: low ? 42 : 55)
+                    .background(Color.tile, in: RoundedRectangle(cornerRadius: 7))
+                Text("Z obrázků").font(.system(size: 11)).frame(width: low ? 78 : 94)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Nový vzhled z obrázků")
     }
 
     private func tile(_ item: GalleryLook) -> some View {

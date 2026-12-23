@@ -360,5 +360,89 @@ check("bodové měření: zesvětlený roh má víc rezervy", cornerSpot.map { c
 check("bodové měření: text", SpotReading(fromGrey: 1.26, toClip: 2.44).text == "+1,3 EV od šedé · 2,4 EV do přepalu"
       && SpotReading(fromGrey: 4, toClip: 0).text == "+4,0 EV od šedé · přepal")
 
+// Napodobený objektiv: rozdělení na vrstvy podle hloubky
+func lensScene(leaf: Bool) -> Plane {
+    var z = Plane(260, 196)
+    for y in 0..<196 {
+        for x in 0..<260 {
+            z[x, y] = 0.5 + 0.3 * Float(y) / 196 // podlaha a zeď, plynulý svah
+            let u = Float(x - 130) / 45, v = Float(y - 130) / 80
+            if u * u + v * v < 1 { z[x, y] = 3 }
+            if leaf, (30..<60).contains(x), (20..<70).contains(y) { z[x, y] = 9 }
+            if leaf, (100..<115).contains(x), (110..<150).contains(y) { z[x, y] = 9 }
+        }
+    }
+    return z
+}
+let onePerson = LensSplit(depth: lensScene(leaf: false), focus: 3, far: 0.5, side: .both)
+check("objektiv: osoba je zvlášť", onePerson.front != nil && onePerson.overlay == nil)
+if let layer = onePerson.front {
+    check("objektiv: uvnitř jistě, daleko jistě ne, u hrany nejisté", layer.trimap[130, 140] == 1
+          && layer.trimap[10, 10] == 0 && layer.trimap[130, 50] == 0.5)
+    check("objektiv: osoba je ostrá i za svým okrajem", abs(layer.radius[130, 140]) < 0.01 && abs(layer.radius[80, 130]) < 0.05)
+    check("objektiv: pozadí je rozmazané i pod osobou", onePerson.back[130, 140] > 0.8 && onePerson.back[10, 10] > 0.8)
+}
+let withLeaf = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .both)
+check("objektiv: list před osobou se oddělí", withLeaf.overlay.map { $0.trimap[107, 130] == 0.5 || $0.trimap[107, 130] == 1 } ?? false)
+check("objektiv: list je rozmazaný dopředu", withLeaf.overlay.map { $0.radius[107, 130] < -1 } ?? false)
+let onlyBack = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .back)
+check("objektiv: jen pozadí nechá popředí ostré", onlyBack.overlay == nil && (onlyBack.front?.radius.values.allSatisfy { $0 > -0.001 } ?? false))
+let flatWall = LensSplit(depth: Plane(260, 196, fill: 1), focus: 1, far: 0.2, side: .both)
+check("objektiv: rovná zeď se nedělí", flatWall.front == nil && flatWall.overlay == nil && abs(flatWall.back[5, 5]) < 0.01)
+let steady = DepthScale.fit((0..<400).map { Float($0) / 100 }, to: (0..<400).map { $0 % 40 == 0 ? 9 : Float($0) / 100 * 1.03 + 0.05 })
+check("objektiv: měřítko hloubky bez odlehlých bodů", abs(steady.a - 1.03) < 0.005 && abs(steady.b - 0.05) < 0.02)
+
+// Optika: f/1,4 a 50 mm na 2 m při kinofilmu, poloměr nekonečna 0,4579 mm z políčka 36 mm
+let infinity = LensOptics.infinityRadius(focal: 50, aperture: 1.4, distance: 2, format: .fullFrame, width: 3600)
+check("optika: rozostření nekonečna", close(infinity, 45.79, 0.02))
+check("optika: obličej 16 cm na 2 m", close(LensOptics.distance(faceWidth: 0.16 * 24 / 36 / 2, equivalent: 24), 2, 1e-9))
+let streakShape = LensFlare.streakProfile(width: 300)
+check("anamorfot: pruh světlo nepřidá", close(Double(streakShape[0] + 2 * streakShape.dropFirst().reduce(0, +)), 1, 1e-4)
+      && zip(streakShape, streakShape.dropFirst()).allSatisfy { $0 >= $1 })
+
+var pullLens = LensSettings()
+pullLens.setFocus(FocusKey(time: 0, x: 0.2))
+pullLens.setFocus(FocusKey(time: 3, x: 0.8, pull: 1))
+check("přeostření: před, uprostřed, po", pullLens.focus(at: 1).to.x == 0.2 && close(pullLens.focus(at: 3.5).share, 0.5, 1e-9)
+      && pullLens.focus(at: 5).share == 1 && pullLens.focus(at: 5).to.x == 0.8)
+let lensBack = (try? JSONEncoder().encode(pullLens)).flatMap { try? JSONDecoder().decode(LensSettings.self, from: $0) }
+check("objektiv: uložení a načtení", lensBack == pullLens)
+check("objektiv: neznámé hodnoty nevadí", (try? JSONDecoder().decode(LensSettings.self, from: Data("{\"depth\":true,\"kind\":\"Budoucí\"}".utf8)))
+      .map { $0.depth && $0.kind == .blue && $0.aperture == 1.8 } ?? false)
+
+// Korekce klipu
+var warmer = ClipGrade()
+check("korekce: neutrální nic nemění", (0..<20).allSatisfy {
+    let v = Double($0) / 25 + 0.1
+    return simd_length(warmer.apply(SIMD3(v, v * 0.9, v * 0.8)) - SIMD3(v, v * 0.9, v * 0.8)) < 1e-6
+})
+warmer.exposure = 1
+let lifted = warmer.apply(SIMD3(repeating: ColorScience.encodeAppleLog(0.18)))
+check("korekce: jedna clona zdvojnásobí světlo", close(ColorScience.decodeAppleLog(lifted.x), 0.36, 1e-6))
+
+// Vzhled z obrázků: z barev obarvených známým vzhledem se má vrátit podobný
+func fakePictures(_ look: FilmLook) -> [LookMaker.Picture] {
+    var seed: UInt64 = 7
+    func next() -> Double { // vždycky stejná čísla, aby test nevycházel pokaždé jinak
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Double(seed >> 33) / Double(1 << 31)
+    }
+    return (0..<20).map { _ in
+        (0..<900).map { _ in
+            let light = 0.18 * exp2(-5.5 + 7.5 * next()), tint = SIMD3(0.6 + 0.8 * next(), 0.8 + 0.4 * next(), 0.6 + 0.8 * next())
+            return LookMaker.lab(look.color(tint * light))
+        }
+    }
+}
+if let teal = FilmLook.named("Matrix"), let noir = FilmLook.all.first(where: { $0.richness.allSatisfy { $0 == 0 } }) ?? FilmLook.named("Matrix") {
+    let copy = LookMaker.make(fakePictures(teal), name: "kopie")
+    let grey = LookMaker.lab(copy.color(SIMD3(repeating: 0.12))), real = LookMaker.lab(teal.color(SIMD3(repeating: 0.12)))
+    check("vzhled z obrázků: zelený nádech zůstane", grey.y < -1 && real.y < 0)
+    check("vzhled z obrázků: hodnoty v mezích", copy.contrast > 0.5 && copy.contrast < 1.05 && copy.color(SIMD3(repeating: 5)).min() > 0.6)
+    if noir.richness.allSatisfy({ $0 == 0 }) {
+        check("vzhled z obrázků: černobílý zůstane černobílý", LookMaker.recipe(fakePictures(noir)).richness.allSatisfy { $0 == 0 })
+    }
+}
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)
