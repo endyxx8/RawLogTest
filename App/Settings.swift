@@ -254,6 +254,13 @@ struct CameraSettings: Codable, Equatable {
         set { gyroChoice = newValue }
     }
 
+    /// Skutečný nástavec na objektivu. Mění jen náhled a značku v souboru, ne pixely.
+    private var squeezeChoice: AnamorphicSqueeze?
+    var squeeze: AnamorphicSqueeze {
+        get { squeezeChoice ?? .off }
+        set { squeezeChoice = newValue }
+    }
+
     private var slateChoice: Slate?
     var slate: Slate {
         get { slateChoice ?? Slate() }

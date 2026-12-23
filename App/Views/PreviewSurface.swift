@@ -9,11 +9,14 @@ struct PreviewSurface: UIViewRepresentable {
     let showsCamera: Bool
     /// Kolikrát je snímek senzoru širší než natáčený výřez.
     let overscan: CGFloat
+    /// Nasazený anamorfot: kolikrát se roztáhne šířka senzoru.
+    var squeeze: CGFloat = 1
 
     func makeUIView(context: Context) -> Surface { Surface(engine: engine) }
 
     func updateUIView(_ view: Surface, context: Context) {
         view.overscan = overscan
+        view.squeeze = squeeze
         view.metal.isHidden = showsCamera
         if engine.monitor.paused != showsCamera { engine.monitor.paused = showsCamera }
         view.setNeedsLayout()
@@ -29,6 +32,7 @@ struct PreviewSurface: UIViewRepresentable {
         private weak var engine: CameraEngine?
         private var observer: NSObjectProtocol?
         var overscan: CGFloat = 1
+        var squeeze: CGFloat = 1
 
         init(engine: CameraEngine) {
             self.engine = engine
@@ -83,8 +87,15 @@ struct PreviewSurface: UIViewRepresentable {
                                               height: (bounds.height * scale).rounded()))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            cameraLayer.frame = bounds.insetBy(dx: -bounds.width * (overscan - 1) / 2,
-                                               dy: -bounds.height * (overscan - 1) / 2)
+            // Náhled iOS neumí anamorfot narovnat sám. Vrstva se vyplní do staženého tvaru a pak se roztáhne
+            // podél šířky senzoru: naležato vodorovně, na výšku svisle.
+            let wide = bounds.width >= bounds.height
+            let sx: CGFloat = wide ? max(squeeze, 1) : 1, sy: CGFloat = wide ? 1 : max(squeeze, 1)
+            cameraLayer.transform = CATransform3DIdentity
+            cameraLayer.bounds = CGRect(x: 0, y: 0, width: bounds.width * overscan / sx,
+                                        height: bounds.height * overscan / sy)
+            cameraLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            cameraLayer.transform = CATransform3DMakeScale(sx, sy, 1)
             CATransaction.commit()
             updateOrientation()
         }

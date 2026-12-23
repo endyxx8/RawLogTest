@@ -175,6 +175,12 @@ enum DemoScript {
         case "record-appleLog":
             s.profile = .appleLog
             s.frame = .uhd
+        case "landscape-anamorphic", "portrait-anamorphic", "record-anamorphic":
+            // Náhled se roztáhne, klip zůstane stažený a dostane poměr pixelu.
+            s.squeeze = name.hasPrefix("portrait") ? .x155 : .x200
+            s.gyro = name.hasPrefix("record")
+        case "crash":
+            s.gyro = true // data gyroskopu musí pád přežít s klipem
         default: break
         }
         engine.settings = s

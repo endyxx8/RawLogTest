@@ -157,5 +157,21 @@ check("gcsv: rezerva před a po klipu", GyroLog.keeps(9.8, start: 10, end: nil) 
       && GyroLog.keeps(20.2, start: 10, end: 20) && !GyroLog.keeps(20.4, start: 10, end: 20))
 check("gcsv: soubor vedle klipu", GyroLog.file(for: URL(fileURLWithPath: "/tmp/a/RawLog_1.mov")).path == "/tmp/a/RawLog_1.gcsv")
 
+// Nasazený anamorfot: poměr pixelu v celých číslech a narovnaný náhled
+let aspects = AnamorphicSqueeze.allCases.map { "\($0.pixelAspect.horizontal):\($0.pixelAspect.vertical)" }
+check("anamorfot: poměry pixelu", aspects == ["1:1", "4:3", "3:2", "31:20", "8:5", "9:5", "2:1"])
+for squeeze in AnamorphicSqueeze.allCases.dropFirst() {
+    let text = squeeze.rawValue.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "×", with: "")
+    let named = Double(text) ?? 0
+    check("anamorfot: \(squeeze.rawValue) odpovídá názvu", abs(squeeze.factor - named) < 0.005)
+}
+let squeezed = AnamorphicSqueeze.x200.unsqueezed(width: 4032, height: 3024)
+check("anamorfot: narovnaný rozměr", squeezed.width == 8064 && squeezed.height == 3024
+      && AnamorphicSqueeze.x133.unsqueezed(width: 3840, height: 2160).width == 5120)
+let wideRatio = AnamorphicSqueeze.x200.shownRatio(width: 3840, height: 2160, upright: false)
+let tallRatio = AnamorphicSqueeze.x200.shownRatio(width: 3840, height: 2160, upright: true)
+check("anamorfot: náhled naležato a na výšku", close(wideRatio, 7680.0 / 2160, 1e-12) && close(tallRatio, 2160.0 / 7680, 1e-12)
+      && close(AnamorphicSqueeze.off.shownRatio(width: 4032, height: 3024, upright: true), 0.75, 1e-12))
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

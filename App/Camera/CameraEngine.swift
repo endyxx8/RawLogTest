@@ -1051,9 +1051,14 @@ final class CameraEngine: NSObject, ObservableObject {
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
                 + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"
-                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
-            audioSettings: take.audioSettings)
+                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")
+                + (s.squeeze.isOn ? ", nasazený anamorfot \(s.squeeze.rawValue), narovnat ve střižně" : "")),
+            audioSettings: take.audioSettings, pixelAspect: s.squeeze.isOn ? s.squeeze.pixelAspect : nil)
         take.recorder = recorder
+        if s.squeeze.isOn {
+            take.notes.append("Nasazený anamorfot \(s.squeeze.rawValue): značka poměru pixelu "
+                + (recorder.pixelAspectTagged ? "přijata" : "nepřijata, narovnej ručně"))
+        }
         // Hned, aby údaje zůstaly i klipu zachráněnému po pádu. Vzhled z náhledu pak použije galerie.
         var note = s.slate.on ? s.slate.note : ClipNote()
         if s.monitor == .film { note.look = s.look }

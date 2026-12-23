@@ -127,12 +127,18 @@ struct GhostOverlay: View {
         }
         let points: Double // kolik bodů displeje zabere jeden pixel klipu
         if let made {
-            let across = Double(height > width ? size.height : size.width) * Double(now.scale)
-            points = width / max(across, 1) * Double(made.scale)
+            // Měří se podél výšky senzoru, tu nasazený anamorfot neroztahuje.
+            let across = Double(size.height) * Double(now.scale)
+            let shown = height > width ? width : height
+            points = shown / max(across, 1) * Double(made.scale)
         } else { // klip z jiného senzoru, aspoň se vejde celý
             points = min(width / max(wide, 1), height / max(tall, 1))
+            return CGSize(width: wide * points, height: tall * points)
         }
-        return CGSize(width: wide * points, height: tall * points)
+        // Minulý klip je stažený stejně jako ten, co se točí, roztáhne se tedy podél šířky senzoru.
+        let squeeze = engine.settings.squeeze.factor
+        let rotated = clip.quarterTurns % 2 == 1
+        return CGSize(width: wide * points * (rotated ? 1 : squeeze), height: tall * points * (rotated ? squeeze : 1))
     }
 }
 

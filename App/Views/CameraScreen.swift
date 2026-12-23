@@ -120,7 +120,9 @@ struct CameraScreen: View {
         GeometryReader { geo in
             let size = landscapeFrame
             let upright = geo.size.height > geo.size.width
-            let ratio = upright ? Double(size.height) / Double(size.width) : Double(size.width) / Double(size.height)
+            // S nasazeným anamorfotem se náhled roztáhne do šířky senzoru, pixely klipu zůstanou stejné.
+            let squeeze = engine.settings.squeeze
+            let ratio = squeeze.shownRatio(width: size.width, height: size.height, upright: upright)
             let width = min(geo.size.width, geo.size.height * ratio)
             let height = width / ratio
             let showsCamera = engine.settings.monitor == .camera && !engine.isRecording
@@ -129,7 +131,8 @@ struct CameraScreen: View {
             // Klepnutí vedle obrazu zavře lištu stejně jako klepnutí do něj.
             Color.clear.contentShape(Rectangle()).onTapGesture { closePanel() }
             ZStack {
-                PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered)
+                PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered,
+                               squeeze: CGFloat(squeeze.factor))
                     .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
                 Group {
                     // Zůstává i v čistém režimu, stejně jako mřížka a výřez.
@@ -149,7 +152,7 @@ struct CameraScreen: View {
                     if engine.settings.level && !clean { LevelOverlay() }
                     if panel == .white && !engine.loupe && !showsCamera {
                         GreyCardFrame(raw: engine.rawSize, shown: size, scale: engine.settings.frame.scale,
-                                      width: width, upright: upright)
+                                      width: width, upright: upright, squeeze: squeeze.factor)
                     }
                     if let focusPoint {
                         RoundedRectangle(cornerRadius: 4)
@@ -228,6 +231,7 @@ struct CameraScreen: View {
         if engine.settings.guide { Badge(guideText) }
         if engine.loupe { Badge("Lupa 3×", color: .accent) }
         if engine.settings.falseColor { Badge("False color", color: .accent) }
+        if engine.settings.squeeze.isOn { Badge("Nasazený anamorfot \(engine.settings.squeeze.rawValue)") }
         if let warning = engine.speedWarning { Badge(warning, color: .orange) }
     }
 
@@ -237,7 +241,9 @@ struct CameraScreen: View {
     }
 
     private var guideText: String {
-        let frame = landscapeFrame
+        // Výřez se počítá v narovnaném obrazu, tak vyjde i ve střižně.
+        let coded = landscapeFrame
+        let frame = engine.settings.squeeze.unsqueezed(width: coded.width, height: coded.height)
         let upright = engine.quarterTurns % 2 == 1
         let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
         let cut = engine.settings.guideAspect.fit(width: w, height: h)

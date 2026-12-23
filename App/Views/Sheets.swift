@@ -32,6 +32,7 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                AnamorphicSection(settings: $engine.settings)
                 Section {
                     Picker("Film", selection: $engine.settings.film) {
                         ForEach(FilmTexture.allCases) { Text($0.rawValue).tag($0) }
