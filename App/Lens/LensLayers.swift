@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Obdélník čísel po řádcích.
@@ -213,7 +214,8 @@ struct LensSplit {
     var back: Plane
 
     /// `depth` je převrácená vzdálenost (víc = blíž), `focus` ostrá rovina ve stejných jednotkách, `far` nekonečno.
-    init(depth: Plane, focus: Float, far: Float, side: BlurSide) {
+    /// `hair` je šířka pásu kolem osoby, ve kterém můžou být vlasy, v podílu výšky.
+    init(depth: Plane, focus: Float, far: Float, side: BlurSide, hair: Float = LensHead.usualHair) {
         let w = depth.width, h = depth.height
         let span = max(focus - far, 1e-3)
         func share(_ z: Float) -> Float {
@@ -298,7 +300,7 @@ struct LensSplit {
             var layer = LensLayer(trimap: Plane(w, h), away: Plane(w, h), radius: Plane(w, h))
             var sure = Plane(w, h), behind = Plane(w, h), blur = Plane(w, h)
             for i in 0..<w * h {
-                let band = 0.13 * Float(h) * (1 - 0.7 * narrow.values[i]), d = away.values[i]
+                let band = hair * Float(h) * (1 - 0.7 * narrow.values[i]), d = away.values[i]
                 if inside[i] {
                     layer.trimap.values[i] = d > max(band / 3, 2) ? 1 : 0.5
                 } else {
@@ -351,6 +353,17 @@ enum DepthScale {
 
 /// Kde kolem obličeje hledat vlasy v druhém, podrobnějším průchodu.
 enum LensHead {
+    /// Pás pro vlasy, když obličej není vidět.
+    static let usualHair: Float = 0.13
+
+    /// Pás pro vlasy podle velikosti obličeje: asi půl jeho šířky. U vzdálené osoby pak nebere zbytečně pozadí.
+    static func hair(_ faces: [CGRect], near place: CGPoint, shape: Double) -> Float {
+        func gap(_ r: CGRect) -> CGFloat { hypot(r.midX - place.x, r.midY - place.y) }
+        guard let face = faces.min(by: { gap($0) < gap($1) }), gap(face) < face.width + 0.05 else { return usualHair }
+        let band: Double = 0.52 * Double(face.width) * shape
+        return Float(min(max(band, 0.06), 0.2))
+    }
+
     /// `faces` a `place` jsou v podílech obrazu. Výsledek x, y, šířka, výška taky, v pixelech má poměr stran 4 : 3 nebo 3 : 4.
     static func box(_ faces: [CGRect], near place: CGPoint, wide: Bool, width: Int, height: Int) -> SIMD4<Float>? {
         func gap(_ r: CGRect) -> CGFloat { hypot(r.midX - place.x, r.midY - place.y) }
@@ -359,8 +372,10 @@ enum LensHead {
         // Dlouhé vlasy sahají do stran asi na šířku obličeje.
         let across = size * (wide ? 4.2 : 3.4), down = across * (wide ? 0.75 : 4.0 / 3)
         guard across < 0.85 * w, down < 0.85 * h else { return nil }
-        let x = min(max(Double(face.midX) * w - across / 2, 0), w - across)
-        let y = min(max((Double(face.midY) - 0.1 * Double(face.height)) * h - down / 2, 0), h - down)
+        let centre: Double = Double(face.midX) * w
+        let x = min(max(centre - across / 2, 0), w - across)
+        let middle: Double = (Double(face.midY) - 0.1 * Double(face.height)) * h
+        let y = min(max(middle - down / 2, 0), h - down)
         return SIMD4(Float(x / w), Float(y / h), Float(across / w), Float(down / h))
     }
 }

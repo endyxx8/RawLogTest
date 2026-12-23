@@ -89,6 +89,7 @@ final class LensRenderer {
     private var lastPeak: Float?
     private var hasAlpha: Set<String> = []
     private var lastHead: SIMD4<Float>?
+    private var lastHair: Float?
     private var liveTurn = 0
 
     init(shelf: LensNetShelf = LensNetShelf()) throws {
@@ -122,6 +123,7 @@ final class LensRenderer {
         lastScale = nil
         lastPeak = nil
         lastHead = nil
+        lastHair = nil
         hasAlpha = []
     }
 
@@ -243,7 +245,11 @@ final class LensRenderer {
         if let depthNet {
             let depth = try measureDepth(depthNet, shape: Double(w) / Double(h), quality: quality)
             let focus = self.focus(depth.plane, faces: depth.faces, settings: settings, equivalent: equivalent, time: time)
-            split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side)
+            // Pás se mění pomalu, aby výřez neposkočil, když se obličej na snímek ztratí.
+            let wanted = LensHead.hair(faces, near: readout.place, shape: Double(w) / Double(h))
+            let hair = lastHair.map { $0 * 0.9 + wanted * 0.1 } ?? wanted
+            lastHair = hair
+            split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side, hair: hair)
             let focal = LensOptics.focal(equivalent: equivalent, format: settings.format)
             let radius = LensOptics.infinityRadius(focal: focal, aperture: settings.aperture, distance: focus.distance,
                                                    format: settings.format, width: Double(hw)) * settings.strength(equivalent: equivalent)
@@ -532,12 +538,15 @@ final class LensRenderer {
         return buffer
     }
 
+    private var faces: [CGRect] {
+        #if targetEnvironment(simulator)
+        if let known = DemoLens.face { return [known] }
+        #endif
+        return readout.faces
+    }
+
     /// Okolí hlavy, na kterou se ostří, ve stejném poměru stran jako síť. nil = obličej není vidět nebo je přes celý obraz.
     private func headBox(wide: Bool, width: Int, height: Int) -> SIMD4<Float>? {
-        var faces = readout.faces
-        #if targetEnvironment(simulator)
-        if let known = DemoLens.face { faces = [known] }
-        #endif
         guard let box = LensHead.box(faces, near: readout.place, wide: wide, width: width, height: height) else {
             lastHead = nil
             return nil

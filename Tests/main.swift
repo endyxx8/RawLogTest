@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import simd
 
@@ -390,6 +391,10 @@ let headBox = LensHead.box([CGRect(x: 0.02, y: 0.3, width: 0.1, height: 0.13), C
 check("objektiv: výřez hlavy drží poměr stran a zůstane v obraze", headBox.map {
     $0.x == 0 && $0.y > 0 && $0.x + $0.z <= 1 && $0.y + $0.w <= 1 && abs($0.z * 2016 / ($0.w * 1512) - 4.0 / 3) < 0.001
 } ?? false)
+let faraway = LensHead.hair([CGRect(x: 0.5, y: 0.3, width: 0.03, height: 0.05)], near: CGPoint(x: 0.51, y: 0.32), shape: 16.0 / 9)
+let closeUp = LensHead.hair([CGRect(x: 0.4, y: 0.3, width: 0.16, height: 0.3)], near: CGPoint(x: 0.48, y: 0.45), shape: 16.0 / 9)
+check("objektiv: pás pro vlasy podle obličeje", abs(faraway - 0.06) < 1e-6 && abs(closeUp - 0.148) < 0.001
+      && LensHead.hair([], near: .zero, shape: 1.5) == LensHead.usualHair)
 check("objektiv: velký obličej se nevyřezává", LensHead.box([CGRect(x: 0.3, y: 0.3, width: 0.3, height: 0.4)], near: .zero,
                                                             wide: true, width: 2016, height: 1512) == nil)
 let onlyBack = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .back)
