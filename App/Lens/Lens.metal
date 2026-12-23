@@ -122,6 +122,26 @@ kernel void lensHalf(texture2d<float> in [[texture(0)]],
     }
 }
 
+// Barva malé přepálené lampy. Její střed je oříznutý do bíla, tenký okraj ale ne a barvu si nechal.
+// Ve w je, jak moc se odhadu dá věřit.
+static inline float4 lampColor(texture2d<float> in, float2 at, float2 size, float limit, float3 around) {
+    float4 sum = float4(0.0f);
+    for (int ring = 0; ring < 6; ring++) {
+        float r = 1.5f + float(ring) * (1.0f + 0.12f * float(ring));
+        int count = 8 + 4 * ring;
+        for (int n = 0; n < count; n++) {
+            float angle = (float(n) + 0.5f * float(ring & 1)) * 6.2831853f / float(count);
+            float3 c = in.sample(lensSmooth, (at + r * float2(cos(angle), sin(angle))) / size, level(0.0f)).xyz;
+            float3 extra = max(c - around, 0.0f); // odečte se to, co osvětluje okolí
+            float top = max(c.x, max(c.y, c.z)), most = max(extra.x, max(extra.y, extra.z));
+            float k = smoothstep(0.06f * limit, 0.12f * limit, top) * (1.0f - smoothstep(0.5f * limit, 0.6f * limit, top)) * most / max(top, 1e-4f);
+            sum += float4(extra / max(most, 1e-4f), 1.0f) * k;
+        }
+    }
+    float3 color = sum.xyz / max(sum.w, 1e-4f);
+    return float4(color / max(max(color.x, max(color.y, color.z)), 1e-4f), smoothstep(0.3f, 1.5f, sum.w));
+}
+
 // Senzor silná světla ořízne. Skutečný objektiv by z nich udělal jasné kotoučky, proto se jim část jasu vrátí.
 // Malým bodům hodně, velkým plochám (obloha, okno) skoro nic.
 kernel void lensBright(texture2d<float> in [[texture(0)]],
@@ -136,6 +156,11 @@ kernel void lensBright(texture2d<float> in [[texture(0)]],
     float around = max(max(wide.x, max(wide.y, wide.z)), 0.02f);
     float near = smoothstep(0.55f * p.light.x, 0.92f * p.light.x, top) * smoothstep(1.5f, 3.0f, p.light.x);
     float alone = clamp((top / around - 1.5f) / 8.0f, 0.0f, 1.0f);
+    if (near * alone > 0.01f) {
+        float2 size = float2(in.get_width(), in.get_height());
+        float4 lamp = lampColor(in, uv * size, size, p.light.x, wide);
+        c = mix(c, top * lamp.xyz, 0.9f * near * alone * lamp.w);
+    }
     out.write(float4(c * (1.0f + p.light.w * near * alone), 1.0f), gid);
 }
 
