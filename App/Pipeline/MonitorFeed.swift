@@ -209,6 +209,7 @@ final class MonitorFeed {
         let usesTable = settings.monitor == .lut || chosen != nil
         let mode: UInt32 = settings.falseColor ? 3 : settings.monitor == .log ? 0 : usesTable ? 2 : 1
         if chosen != nil { p.extra.x = Float(settings.lookStrength) }
+        p.extra.y = settings.falseColor && settings.zones ? 1 : 0
         p.options = SIMD4(mode, settings.zebra ? 1 : 0, settings.peaking ? 1 : 0, UInt32(quarterTurns))
         p.values = SIMD4(Float(frame.clip * exp2(-settings.zebraLevel.stopsBelowClip)), Float(frame.clip),
                          loupe ? 3 : 1, Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1)))

@@ -24,6 +24,8 @@ private final class Take {
     var facts = CameraFacts()
     var nextFacts = 0
     var lensLabel: String?
+    /// Začátek prvního snímku v hodinách telefonu, když se zapisuje gyroskop.
+    var gyroStart: Double?
 
     init(settings: CameraSettings, rotation: CGFloat, audioSettings: [String: Any]?) {
         self.settings = settings
@@ -40,8 +42,10 @@ private struct Recipe {
     var film = FilmTexture.off
     var denoise = false
     var fixCorners = false
-    /// Korekce rohů je změřená jen pro hlavní objektiv.
+    /// Vestavěná korekce rohů je změřená jen pro hlavní objektiv.
     var mainLens = false
+    /// Vlastní kalibrace objektivu, má přednost před vestavěnou.
+    var falloff: LensFalloff?
 }
 
 final class CameraEngine: NSObject, ObservableObject {
@@ -71,6 +75,10 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var focusMarks: [FocusMark: Float] = [:]
     /// Kam objektiv zrovna plynule přejíždí.
     @Published private(set) var pulling: FocusMark?
+    /// Názvy, délky a průběh značek. Na rozdíl od polohy platí pro všechny objektivy.
+    @Published private(set) var focusStyles: [FocusMark: FocusStyle] = [:]
+    /// Na kterou značku objektiv naposledy přeostřil, od ní pokračuje sekvence.
+    @Published private(set) var focusAt: FocusMark?
     @Published var photosError: String?
     /// Zpráva o klipu zachráněném po pádu, zůstane na displeji do potvrzení.
     @Published var rescued: String?
@@ -92,6 +100,9 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published private(set) var audioClipped = false
     /// Právě se měří šedá karta.
     @Published private(set) var measuringGrey = false
+    /// Kalibrace rohů pro objektiv, který je zrovna nasazený. Nil = vestavěná nebo žádná.
+    @Published private(set) var lensFalloff: LensFalloff?
+    @Published private(set) var calibratingLens = false
     @Published private(set) var freeMinutes: Int?
     @Published private(set) var thermal = ProcessInfo.ThermalState.nominal
     @Published private(set) var message: String?
@@ -101,11 +112,15 @@ final class CameraEngine: NSObject, ObservableObject {
     /// Názvy klipů, které už mají kopii ve Fotkách.
     @Published private(set) var savedClips = Set(UserDefaults.standard.stringArray(forKey: "savedClips") ?? [])
     @Published private(set) var savingClips: Set<String> = []
+    /// Klipy (název bez přípony), ke kterým leží soubor s daty gyroskopu.
+    @Published private(set) var gyroClips: Set<String> = []
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
     let scopes = ScopeMaker()
     let microphone = Microphone()
+    let gyro = GyroRecorder()
+    let spot = SpotMeter()
 
     private let work = DispatchQueue(label: "raw.work", qos: .userInitiated)
     private let writing = DispatchQueue(label: "clip.writing", qos: .userInitiated)
@@ -115,6 +130,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var processor: RawProcessor?
     private let probe = SensorProbe()
     private let greyMeter = GreyMeter()
+    private let lensMeter = LensMeter()
     private var recipe = Recipe()
     private var take: Take?
     private var lastFrameTime = 0.0
@@ -159,6 +175,7 @@ final class CameraEngine: NSObject, ObservableObject {
         loadLUT()
         pushRecipe()
         watchSystem()
+        gyro.setEnabled(settings.gyro)
         Task {
             #if targetEnvironment(simulator)
             await self.startDemo()
@@ -287,6 +304,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private func settingsChanged(from old: CameraSettings) {
         settings.save()
         pushRecipe()
+        if settings.gyro != old.gyro { gyro.setEnabled(settings.gyro) }
         if settings.frame != old.frame || settings.codec != old.codec || settings.rate != old.rate
             || settings.megabits != old.megabits { refreshFreeSpace() }
         if settings.mic != old.mic || settings.micBluetooth != old.micBluetooth {
@@ -308,8 +326,11 @@ final class CameraEngine: NSObject, ObservableObject {
         #else
         let mainLens = lens?.device.deviceType == .builtInWideAngleCamera
         #endif
+        let falloff = LensFalloffStore.load(lensKey)
+        if falloff != lensFalloff { lensFalloff = falloff }
         let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.film,
-                          denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens)
+                          denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens,
+                          falloff: falloff)
         work.async { self.recipe = next }
         monitor.settings = settings
         scopes.kind = settings.scope
@@ -393,6 +414,7 @@ final class CameraEngine: NSObject, ObservableObject {
         endPull()
         device { self.hardware.stopPull() }
         focusMarks = [:]
+        focusAt = nil
         if case .manual = focus { focus = .auto }
         reconfigure(to: next)
     }
@@ -548,6 +570,58 @@ final class CameraEngine: NSObject, ObservableObject {
         return text
     }
 
+    // MARK: Kalibrace objektivu
+
+    /// Kalibrace patří objektivu v konkrétním modelu telefonu.
+    var lensKey: String {
+        #if targetEnvironment(simulator)
+        return "\(Self.phoneModel()) demo"
+        #else
+        return "\(Self.phoneModel()) \(lens?.id ?? "")"
+        #endif
+    }
+
+    /// Jestli se rohy srovnávají: vlastní kalibrací, nebo vestavěným měřením hlavního objektivu.
+    var cornersKnown: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return lensFalloff != nil || lens?.device.deviceType == .builtInWideAngleCamera
+        #endif
+    }
+
+    /// Změří bílou plochu a uloží kalibraci. Nil = měření přerušil záznam nebo změna objektivu.
+    @MainActor func calibrateLens() async -> FalloffResult? {
+        guard phase == .ready, !isRecording, !isSaving, !calibratingLens else { return nil }
+        calibratingLens = true
+        defer { calibratingLens = false }
+        needsRawMonitor()
+        let startLens = lens, key = lensKey
+        let measured = await withCheckedContinuation { (done: CheckedContinuation<(FalloffGrid?, Int), Never>) in
+            work.async {
+                let id = self.lensMeter.start(frames: 20) { grid, count in done.resume(returning: (grid, count)) }
+                self.work.asyncAfter(deadline: .now() + 8) { self.lensMeter.giveUp(id) }
+            }
+        }
+        guard phase == .ready, !isRecording, lens == startLens else { return nil }
+        guard let grid = measured.0, measured.1 >= 6 else {
+            return FalloffResult(problem: "Z kamery nechodí RAW snímky, zkus to znovu")
+        }
+        let frames = measured.1
+        let result = await Task.detached(priority: .userInitiated) { FalloffFit.fit(grid, frames: frames) }.value
+        if let falloff = result.falloff {
+            LensFalloffStore.save(falloff, for: key)
+            if !settings.fixCorners { settings.fixCorners = true }
+            pushRecipe()
+        }
+        return result
+    }
+
+    func resetLensFalloff() {
+        LensFalloffStore.save(nil, for: lensKey)
+        pushRecipe()
+    }
+
     /// Průměr ze čtyř nových snímků, nil = nepřišly do pěti vteřin.
     private func readGreyCard() async -> GreyReading? {
         await withCheckedContinuation { (done: CheckedContinuation<GreyReading?, Never>) in
@@ -634,10 +708,38 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
-    func pullFocus(to mark: FocusMark, duration: Double) {
+    func clearFocus(_ mark: FocusMark) {
+        focusMarks[mark] = nil
+        if focusAt == mark { focusAt = nil }
+    }
+
+    func setFocusStyle(_ style: FocusStyle, for mark: FocusMark) {
+        if focusStyles[mark] != style { focusStyles[mark] = style }
+    }
+
+    /// Přeostří s délkou a průběhem, které má značka, jinak s těmi z lišty.
+    func pullFocus(to mark: FocusMark) {
+        let style = focusStyles[mark] ?? FocusStyle()
+        let saved = UserDefaults.standard.object(forKey: FocusPanel.secondsKey) as? Double
+        pullFocus(to: mark, duration: style.seconds ?? saved ?? 2, easing: style.easing ?? FocusEasing.stored)
+    }
+
+    /// Značky v sekvenci, v pořadí A až E.
+    var sequenceMarks: [FocusMark] {
+        FocusSequence.marks(saved: Set(focusMarks.keys), styles: focusStyles)
+    }
+
+    /// Jeden krok sekvence: další značka po té, na které objektiv stojí. Jde i při natáčení.
+    func stepSequence() {
+        guard let next = FocusSequence.next(after: focusAt, in: sequenceMarks) else { return }
+        pullFocus(to: next)
+    }
+
+    func pullFocus(to mark: FocusMark, duration: Double, easing: FocusEasing = .smooth) {
         guard phase == .ready, canSetLens, let target = focusMarks[mark] else { return }
         // Cíl platí hned: kdyby přejezd přerušilo přenastavení kamery, objektiv skončí na něm.
         focus = .manual(target)
+        focusAt = mark
         #if targetEnvironment(simulator)
         liveLens = target
         #else
@@ -645,7 +747,7 @@ final class CameraEngine: NSObject, ObservableObject {
         pulling = mark
         let id = pullID
         device {
-            self.hardware.pullFocus(to: target, duration: duration) { error in
+            self.hardware.pullFocus(to: target, duration: duration, easing: easing) { error in
                 self.ui { if self.pullID == id { self.pulling = nil } }
                 if let error { self.say(error.localizedDescription) }
             }
@@ -775,6 +877,7 @@ final class CameraEngine: NSObject, ObservableObject {
             let stats = await withCheckedContinuation { (done: CheckedContinuation<StreamStats, Never>) in
                 self.hardware.streamer.readStats { done.resume(returning: $0) }
             }
+            let gyroRows = await self.finishGyro(take)
             let s = take.settings
             var lines = ["", "— KLIP \(Self.stamp()) —",
                          "\(s.profile.rawValue), \(s.codec.rawValue), \(s.frame.rawValue), \(s.rate.rawValue) fps"]
@@ -784,6 +887,7 @@ final class CameraEngine: NSObject, ObservableObject {
             lines.append("Film: \(s.film.rawValue), odšumění: \(s.denoise ? "ano" : "ne"), "
                 + "rohy: \(s.fixCorners ? "ano" : "ne")")
             lines.append(await self.probeSummary())
+            if let gyroRows { lines.append("Gyroskop: \(gyroRows) řádků v .gcsv") }
             let gpu = take.gpuTimes.sorted()
             if !gpu.isEmpty {
                 lines.append(String(format: "GPU na snímek: medián %.1f ms, nejhorší %.1f ms",
@@ -804,6 +908,7 @@ final class CameraEngine: NSObject, ObservableObject {
                         let result = await self.addToPhotos(recorder.url, move: true)
                         text = result.text
                         moved = result.saved
+                        if moved, gyroRows != nil { text += ", data gyroskopu zůstala v Souborech" }
                     }
                     if take.missing > 0 { text += ", vynechané snímky: \(take.missing)" }
                     if let problem = take.error { text += ". Záznam přerušen: \(problem.localizedDescription)" }
@@ -812,6 +917,7 @@ final class CameraEngine: NSObject, ObservableObject {
                     text = "Záznam se přerušil, zachráněná část je v galerii"
                 } else {
                     try? FileManager.default.removeItem(at: recorder.url)
+                    GyroLog.removeCompanions(of: recorder.url)
                 }
                 ClipRescue.close(recorder.url)
             }
@@ -918,6 +1024,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
         var info = RawMetadata.parse(frame.metadata)
         greyMeter.look(at: frame, info: info, saturation: probe.saturation)
+        lensMeter.look(at: frame, info: info, saturation: probe.saturation)
         if case .manual(let kelvin, let tint) = recipe.white,
            let neutral = ColorScience.neutral(kelvin: kelvin, tint: tint, info: info) {
             info.neutral = neutral
@@ -940,6 +1047,7 @@ final class CameraEngine: NSObject, ObservableObject {
             if take.start == nil {
                 guard frame.time > take.readyAt else { return } // zdržené snímky z doby přípravy
                 take.start = frame.time
+                startGyro(take, at: frame.time, metadata: frame.metadata)
             }
             let elapsed = (frame.time - (take.start ?? frame.time)).seconds
             index = Int((elapsed / take.settings.rate.duration.seconds).rounded())
@@ -954,9 +1062,10 @@ final class CameraEngine: NSObject, ObservableObject {
         probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
         // Při záznamu platí nastavení z jeho začátku.
         let corners = take?.settings.fixCorners ?? recipe.fixCorners
-        let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise, corners: corners && recipe.mainLens,
+        let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise,
+                             corners: corners && (recipe.mainLens || recipe.falloff != nil),
                              denoise: take?.settings.denoise ?? recipe.denoise,
-                             film: take?.settings.film ?? recipe.film)
+                             film: take?.settings.film ?? recipe.film, falloff: recipe.falloff)
 
         guard gpuSlots.wait(timeout: .now()) == .success else { // dopočítá se jako vynechaný
             take?.busyGPU += 1
@@ -1003,6 +1112,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if case .success(let frame) = result {
             monitor.publish(frame, time: time)
             scopes.look(at: frame)
+            spot.look(at: frame)
         }
         work.async {
             if case .success(let frame) = result {
@@ -1053,11 +1163,16 @@ final class CameraEngine: NSObject, ObservableObject {
             rotation: take.rotation,
             details: ClipDetails(photo: frame.metadata, summary: "\(s.profile.rawValue), \(s.codec.rawValue), "
                 + "\(s.frame.rawValue) \(width)x\(height), \(s.rate.rawValue) fps"
-                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
-            audioSettings: take.audioSettings)
+                + (s.film == .off ? "" : ", film: \(s.film.rawValue)")
+                + (s.squeeze.isOn ? ", nasazený anamorfot \(s.squeeze.rawValue), narovnat ve střižně" : "")),
+            audioSettings: take.audioSettings, pixelAspect: s.squeeze.isOn ? s.squeeze.pixelAspect : nil)
         take.recorder = recorder
         take.facts = CameraFacts.start(s, lens: take.lensLabel, width: width, height: height, metadata: frame.metadata)
         take.facts.watch(frame.metadata, info: info, white: recipe.white)
+        if s.squeeze.isOn {
+            take.notes.append("Nasazený anamorfot \(s.squeeze.rawValue): značka poměru pixelu "
+                + (recorder.pixelAspectTagged ? "přijata" : "nepřijata, narovnej ručně"))
+        }
         // Hned, aby údaje zůstaly i klipu zachráněnému po pádu. Vzhled z náhledu pak použije galerie.
         var note = s.slate.on ? s.slate.note : ClipNote()
         if s.monitor == .film { note.look = s.look }
@@ -1065,6 +1180,31 @@ final class CameraEngine: NSObject, ObservableObject {
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }
         writing.async { self.audioTarget = recorder }
+    }
+
+    /// Pohyb se zapisuje v hodinách telefonu, snímky mají čas v hodinách session. Rozdíl se změří teď.
+    private func startGyro(_ take: Take, at time: CMTime, metadata: [String: Any]) {
+        guard take.settings.gyro, let url = take.recorder?.url else { return }
+        let host = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        let first = time.seconds + host - now().seconds
+        take.gyroStart = first
+        let exif = metadata["{Exif}"] as? [String: Any]
+        let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.intValue
+        let model = exif?["LensModel"] as? String ?? ""
+        let lens = (focal.map { "\($0)mm " } ?? "") + model
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        gyro.begin(clip: url, firstFrame: first, header: GyroHeader(
+            id: Self.phoneModel(), app: "RawLog \(version)", videoFile: url.lastPathComponent, lens: lens,
+            start: Date(), readoutMilliseconds: nil))
+    }
+
+    /// Počet zapsaných řádků, nil = gyroskop se nezapisoval.
+    private func finishGyro(_ take: Take) async -> Int? {
+        guard let first = take.gyroStart else { return nil }
+        let last = first + Double(take.lastIndex + 1) * take.settings.rate.duration.seconds
+        return await withCheckedContinuation { (done: CheckedContinuation<Int, Never>) in
+            gyro.end(lastFrame: last) { done.resume(returning: $0) }
+        }
     }
 
     private func fail(_ take: Take, _ error: Error) {
@@ -1215,10 +1355,19 @@ final class CameraEngine: NSObject, ObservableObject {
         // Řadí se podle času v názvu, klapka před ním by pořadí zpřeházela.
         clips = files.filter { $0.pathExtension == "mov" }
             .sorted { ClipName.sortKey($0.lastPathComponent) > ClipName.sortKey($1.lastPathComponent) }
+        let withGyro = Set(files.filter { $0.pathExtension == GyroLog.fileExtension }
+            .map { $0.deletingPathExtension().lastPathComponent })
+        if withGyro != gyroClips { gyroClips = withGyro }
+    }
+
+    /// Klip a soubory, které k němu patří, třeba data gyroskopu. Sdílí se spolu.
+    func files(of clip: URL) -> [URL] {
+        gyroClips.contains(clip.deletingPathExtension().lastPathComponent) ? [clip, GyroLog.file(for: clip)] : [clip]
     }
 
     func delete(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
+        GyroLog.removeCompanions(of: url)
         savedClips.remove(url.lastPathComponent)
         ClipNotes.shared.remove(url.lastPathComponent)
         UserDefaults.standard.set(Array(savedClips), forKey: "savedClips")
@@ -1313,12 +1462,16 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private static func phoneInfo() -> [String] {
+        ["RawLog, \(stamp())", "iPhone: \(phoneModel()), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
+    }
+
+    /// Označení modelu, třeba iPhone16,1.
+    static func phoneModel() -> String {
         var system = utsname()
         uname(&system)
-        let model = withUnsafeBytes(of: system.machine) { bytes in
+        return withUnsafeBytes(of: system.machine) { bytes in
             String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
-        return ["RawLog, \(stamp())", "iPhone: \(model), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"]
     }
 
     private static var folder: URL {

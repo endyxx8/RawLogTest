@@ -137,11 +137,15 @@ struct GreyCardFrame: View {
     /// Šířka obrazu na displeji.
     let width: Double
     let upright: Bool
+    /// Nasazený anamorfot roztahuje náhled podél šířky senzoru, rámeček se roztáhne s ním.
+    var squeeze: Double = 1
 
     var body: some View {
-        let point = width / Double((upright ? shown.height : shown.width) * scale)
-        let long = Double(raw.width) * GreyCard.area * point
-        let short = Double(raw.height) * GreyCard.area * point
+        let across = width / Double((upright ? shown.height : shown.width) * scale)
+        let pointLong = upright ? across * squeeze : across
+        let pointShort = upright ? across : across / squeeze
+        let long = Double(raw.width) * GreyCard.area * pointLong
+        let short = Double(raw.height) * GreyCard.area * pointShort
         RoundedRectangle(cornerRadius: 3)
             .stroke(Color.accent, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             .frame(width: upright ? short : long, height: upright ? long : short)

@@ -75,7 +75,7 @@ struct CameraScreen: View {
             engine.start()
             #if targetEnvironment(simulator)
             let name = DemoScript.name ?? ""
-            if name.hasSuffix("settings") { showSettings = true }
+            if name.hasSuffix("settings") || name.hasSuffix("calibration") { showSettings = true }
             if ["library", "player", "exportsheet"].contains(where: { name.hasSuffix($0) }) { showLibrary = true }
             if name.hasSuffix("guide") { panel = .guide }
             if name.hasSuffix("iso") { panel = .iso }
@@ -93,6 +93,9 @@ struct CameraScreen: View {
                 engine.saveFocus(.a)
                 engine.setFocus(.manual(0.8))
                 engine.saveFocus(.b)
+                engine.setFocus(.manual(0.5))
+                engine.saveFocus(.c)
+                engine.setFocusStyle(FocusStyle(name: "Okno", seconds: 4, easing: .fastEnd), for: .c)
                 panel = .focus
             }
             #endif
@@ -123,7 +126,9 @@ struct CameraScreen: View {
         GeometryReader { geo in
             let size = landscapeFrame
             let upright = geo.size.height > geo.size.width
-            let ratio = upright ? Double(size.height) / Double(size.width) : Double(size.width) / Double(size.height)
+            // S nasazeným anamorfotem se náhled roztáhne do šířky senzoru, pixely klipu zůstanou stejné.
+            let squeeze = engine.settings.squeeze
+            let ratio = squeeze.shownRatio(width: size.width, height: size.height, upright: upright)
             let width = min(geo.size.width, geo.size.height * ratio)
             let height = width / ratio
             let showsCamera = engine.settings.monitor == .camera && !engine.isRecording
@@ -132,8 +137,12 @@ struct CameraScreen: View {
             // Klepnutí vedle obrazu zavře lištu stejně jako klepnutí do něj.
             Color.clear.contentShape(Rectangle()).onTapGesture { closePanel() }
             ZStack {
-                PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered)
+                PreviewSurface(engine: engine, showsCamera: showsCamera, overscan: 1 / covered,
+                               squeeze: CGFloat(squeeze.factor))
                     .onTapGesture(coordinateSpace: .local) { point in tapFocus(point, width: width, height: height) }
+                    .modifier(SpotMeterGesture(spot: engine.spot, enabled: panel == nil && !showsCamera,
+                                               width: width, height: height, quarterTurns: engine.quarterTurns,
+                                               loupe: engine.loupe))
                 Group {
                     // Zůstává i v čistém režimu, stejně jako mřížka a výřez.
                     if ghost.on { GhostOverlay(engine: engine, ghost: ghost, width: width, height: height) }
@@ -156,7 +165,7 @@ struct CameraScreen: View {
                     if engine.settings.level && !clean { LevelOverlay() }
                     if panel == .white && !engine.loupe && !showsCamera {
                         GreyCardFrame(raw: engine.rawSize, shown: size, scale: engine.settings.frame.scale,
-                                      width: width, upright: upright)
+                                      width: width, upright: upright, squeeze: squeeze.factor)
                     }
                     if let focusPoint {
                         RoundedRectangle(cornerRadius: 4)
@@ -188,6 +197,11 @@ struct CameraScreen: View {
                     .padding(8)
                 }
             }
+            .overlay(alignment: .trailing) {
+                if engine.settings.falseColor && !clean && !showsCamera {
+                    ExposureLegend(zones: engine.settings.zones).padding(8)
+                }
+            }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
             .overlay(alignment: .bottom) { openPanel }
             .overlay { phaseCover }
@@ -199,11 +213,16 @@ struct CameraScreen: View {
         if tall {
             VStack(alignment: .leading, spacing: 8) {
                 slateButton
-                HStack(spacing: 8) { filmButton; ghostButton }
+                HStack(spacing: 8) { filmButton; ghostButton; sequenceButton }
             }
         } else {
-            HStack(spacing: 8) { filmButton; ghostButton; slateButton }
+            HStack(spacing: 8) { filmButton; ghostButton; sequenceButton; slateButton }
         }
+    }
+
+    /// Krok sekvence značek ostření i se zavřenou lištou, třeba při natáčení.
+    @ViewBuilder private var sequenceButton: some View {
+        if engine.sequenceMarks.count >= 2 && engine.canSetLens { SequenceOverlayButton(engine: engine) }
     }
 
     /// Při záznamu ukazuje, co se točí, přepsat jde až potom.
@@ -242,7 +261,8 @@ struct CameraScreen: View {
     @ViewBuilder private var infoBadges: some View {
         if engine.settings.guide { Badge(guideText) }
         if engine.loupe { Badge("Lupa 3×", color: .accent) }
-        if engine.settings.falseColor { Badge("False color", color: .accent) }
+        if engine.settings.falseColor { Badge(engine.settings.zones ? "EV zóny" : "False color", color: .accent) }
+        if engine.settings.squeeze.isOn { Badge("Nasazený anamorfot \(engine.settings.squeeze.rawValue)") }
         if let warning = engine.speedWarning { Badge(warning, color: .orange) }
     }
 
@@ -252,7 +272,9 @@ struct CameraScreen: View {
     }
 
     private var guideText: String {
-        let frame = landscapeFrame
+        // Výřez se počítá v narovnaném obrazu, tak vyjde i ve střižně.
+        let coded = landscapeFrame
+        let frame = engine.settings.squeeze.unsqueezed(width: coded.width, height: coded.height)
         let upright = engine.quarterTurns % 2 == 1
         let w = Double(upright ? frame.height : frame.width), h = Double(upright ? frame.width : frame.height)
         let cut = engine.settings.guideAspect.fit(width: w, height: h)
@@ -262,7 +284,7 @@ struct CameraScreen: View {
     private func tapFocus(_ point: CGPoint, width: Double, height: Double) {
         // S otevřenou lištou první klepnutí jen zavírá, ať se omylem nepřeostří.
         guard panel == nil else { return closePanel() }
-        guard engine.phase == .ready else { return }
+        guard engine.phase == .ready, !engine.spot.holding else { return }
         let u = point.x / width, v = point.y / height
         let turned: CGPoint
         switch engine.quarterTurns {

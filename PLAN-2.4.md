@@ -35,14 +35,14 @@ Porovnání 24 barevných vzhledů s 50 záběry z každého filmu (`rozdil.py` 
 - [x] Waveform, RGB parade a vektorskop s čárou pleti
 - [x] Šedá karta: jedním klepnutím bílá i expozice
 - [ ] Nahrávání pár sekund před stiskem
-- [ ] Data gyroskopu ke klipu pro stabilizaci na počítači
-- [ ] Anamorfický náhled
-- [ ] Víc míst ostření než A a B
+- [x] Data gyroskopu ke klipu pro stabilizaci na počítači
+- [x] Anamorfický náhled (nasazený anamorfot)
+- [x] Víc míst ostření než A a B
 
 ## 4. Kvalita a spolehlivost
 
 - [ ] Doladit texturu a plynulost podle skutečného klipu z 2.3
-- [ ] Rohy a barevný posun pro ostatní objektivy
+- [x] Rohy a barevný posun pro ostatní objektivy (kalibrace podle bílé zdi)
 - [ ] Opakované snímky v jasných záběrech
 - [x] Výběr mikrofonu a hlasitost nahrávání (ukazatel hlasitosti, místa a tepla už je)
 

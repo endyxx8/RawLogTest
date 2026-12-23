@@ -16,6 +16,8 @@ struct DevelopParams {
     var corners = SIMD4<Float>()
     var noise = SIMD4<Float>(1, 1, 1, 0)
     var bias = SIMD4<Float>()
+    var tintRed = SIMD4<Float>()
+    var tintBlue = SIMD4<Float>()
 }
 
 /// Musí odpovídat struktuře v Shaders.metal.
@@ -44,6 +46,8 @@ struct RawFixes {
     var corners = false
     var denoise = false
     var film = FilmTexture.off
+    /// Změřené rohy objektivu. Nil = vestavěné měření hlavního objektivu.
+    var falloff: LensFalloff?
 
     var needsLevels: Bool { denoise || film != .off }
 }
@@ -393,7 +397,7 @@ final class RawProcessor {
     }
 
     /// Ztmavení hlavního objektivu od středu k rohu, změřené ze skutečného klipu: v rohu 1,9 EV.
-    static let cornerCurve = SIMD3<Double>(3.8659, -3.1997, 1.2333)
+    static let cornerCurve = LensFalloff.curve
 
     private static func makeParams(raw: CVPixelBuffer, info: RawColorInfo, fixes: RawFixes, profile: LogTarget,
                                    width: Int, height: Int, scale: Int, is420: Bool) throws -> DevelopParams {
@@ -429,7 +433,15 @@ final class RawProcessor {
         let diagonal = halfWidth * halfWidth + halfHeight * halfHeight
         p.sensor = SIMD4(Float(halfWidth), Float(halfHeight), Float(1 / diagonal), Float(fixes.saturation))
         if fixes.corners {
-            p.corners = SIMD4(Float(cornerCurve.x), Float(cornerCurve.y), Float(cornerCurve.z), 0)
+            let f = fixes.falloff ?? LensFalloff.builtIn
+            func ev(_ v: SIMD3<Double>) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), 0) }
+            p.corners = ev(f.green)
+            p.tintRed = ev(f.red - f.green)
+            p.tintBlue = ev(f.blue - f.green)
+            // Optická osa nemusí ležet přesně ve středu senzoru.
+            let reach = diagonal.squareRoot()
+            p.sensor.x = Float(halfWidth + f.center.x * reach)
+            p.sensor.y = Float(halfHeight + f.center.y * reach)
         }
         p.noise = SIMD4(Float(fixes.noise.x), Float(fixes.noise.y), Float(fixes.noise.y.squareRoot()), 0)
         if fixes.denoise {

@@ -247,6 +247,27 @@ struct CameraSettings: Codable, Equatable {
         set { strengthChoice = newValue }
     }
 
+    /// Soubor .gcsv s pohybem telefonu ke každému klipu, pro stabilizaci v Gyroflow.
+    private var gyroChoice: Bool?
+    var gyro: Bool {
+        get { gyroChoice ?? false }
+        set { gyroChoice = newValue }
+    }
+
+    /// False color jako EV zóny: barva na každou clonu. Platí jen se zapnutým `falseColor`.
+    private var zonesChoice: Bool?
+    var zones: Bool {
+        get { zonesChoice ?? false }
+        set { zonesChoice = newValue }
+    }
+
+    /// Skutečný nástavec na objektivu. Mění jen náhled a značku v souboru, ne pixely.
+    private var squeezeChoice: AnamorphicSqueeze?
+    var squeeze: AnamorphicSqueeze {
+        get { squeezeChoice ?? .off }
+        set { squeezeChoice = newValue }
+    }
+
     private var slateChoice: Slate?
     var slate: Slate {
         get { slateChoice ?? Slate() }

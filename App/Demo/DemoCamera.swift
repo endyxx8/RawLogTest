@@ -18,6 +18,10 @@ final class DemoCamera {
     static let noise = SIMD2<Double>(0.0006, 0.000002)
     /// Uprostřed leží šedá karta v teplejším světle. Po změření má být neutrální.
     private static let greyCard = DemoScript.name?.hasSuffix("greycard") ?? false
+    /// Bílá zeď pro kalibraci objektivu. Rohy tmavnou mimo střed a každá barva jinak, ať je co měřit.
+    private static let wall = DemoScript.name?.hasSuffix("calibration") ?? false
+    static let wallFalloff = LensFalloff(red: SIMD3(4.3, -3.5, 1.35), green: LensFalloff.curve,
+                                         blue: SIMD3(3.4, -2.8, 1.05), center: SIMD2(0.03, -0.02))
 
     var duration = 1.0 / 24
     private let queue = DispatchQueue(label: "demo.camera")
@@ -78,7 +82,11 @@ final class DemoCamera {
                 let channel = (x & 1 == 0 && y & 1 == 0) ? 0 : (x & 1 == 1 && y & 1 == 1) ? 2 : 1
                 let dx = (Double(x) + 0.5 - 2016) / 2520, dy = (Double(y) + 0.5 - 1512) / 2520
                 let r2 = dx * dx + dy * dy
-                let dark = exp2(-r2 * (corner.x + r2 * (corner.y + r2 * corner.z)))
+                var dark = exp2(-r2 * (corner.x + r2 * (corner.y + r2 * corner.z)))
+                if Self.wall {
+                    let ox = dx - Self.wallFalloff.center.x, oy = dy - Self.wallFalloff.center.y
+                    dark = exp2(-Self.wallFalloff.ev(r2: ox * ox + oy * oy)[channel])
+                }
                 let clean = max(value[channel] * dark, 0)
                 let place = (y &* 40503 &+ x &* 30011 &+ (x &* y) % 8191) & 65535
                 let sigma = (Self.noise.x * clean + Self.noise.y).squareRoot()
@@ -101,6 +109,8 @@ final class DemoCamera {
 
     /// Nahoře obloha s přepáleným sluncem, uprostřed vzorník, dole stupnice šedé.
     private static func scene(_ u: Double, _ v: Double) -> SIMD3<Double> {
+        // Zeď osvětlená trochu víc zleva, ten přechod má kalibrace poznat a zahodit.
+        if wall { return SIMD3(repeating: 0.30 * exp2(0.2 * (0.5 - u))) }
         if greyCard, abs(u - 0.5) < 0.15, abs(v - 0.5) < 0.15 { return SIMD3(0.21, 0.18, 0.13) }
         if v > 0.42 && v < 0.62 && u > 0.1 && u < 0.9 {
             let position = (u - 0.1) / 0.8 * Double(patches.count)
@@ -132,6 +142,8 @@ enum DemoScript {
 
     static func run(_ engine: CameraEngine) {
         guard let name else { return }
+        // Ukázky počítají s vestavěnými rohy. Kalibrace z umělé zdi by jim jinak zůstala.
+        engine.resetLensFalloff()
         var s = CameraSettings()
         s.destination = .app
         s.grid = true
@@ -175,6 +187,20 @@ enum DemoScript {
         case "record-appleLog":
             s.profile = .appleLog
             s.frame = .uhd
+        case "landscape-anamorphic", "portrait-anamorphic", "record-anamorphic":
+            // Náhled se roztáhne, klip zůstane stažený a dostane poměr pixelu.
+            s.squeeze = name.hasPrefix("portrait") ? .x155 : .x200
+            s.gyro = name.hasPrefix("record")
+        case "landscape-zones", "portrait-zones":
+            s.falseColor = true
+            s.zones = true
+            s.guide = false
+        case "landscape-calibration", "portrait-calibration":
+            s.guide = false
+            s.grid = false
+            s.fixCorners = false // zeď je vidět i s tmavými rohy, kalibrace je pak zapne
+        case "crash":
+            s.gyro = true // data gyroskopu musí pád přežít s klipem
         default: break
         }
         engine.settings = s

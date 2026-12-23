@@ -27,7 +27,7 @@ wait_for() {
   echo "Nedočkal jsem se: $2"; return 1
 }
 
-for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean landscape-look log film film8 landscape-waveform landscape-parade landscape-vectorscope portrait-waveform landscape-greycard portrait portrait-presets portrait-focus portrait-clean portrait-look landscape-shot portrait-shot landscape-board portrait-shotlist; do
+for name in landscape landscape-guide landscape-presets landscape-focus landscape-clean landscape-look log film film8 landscape-waveform landscape-parade landscape-vectorscope portrait-waveform landscape-greycard portrait portrait-presets portrait-focus portrait-clean portrait-look landscape-shot portrait-shot landscape-board portrait-shotlist landscape-anamorphic portrait-anamorphic landscape-zones; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -35,7 +35,16 @@ for name in landscape landscape-guide landscape-presets landscape-focus landscap
   xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
 done
 
-for name in record record-appleLog record-portrait record-film; do
+# Kalibrace objektivu na umělé bílé zdi, změří se sama po spuštění.
+for name in landscape-calibration portrait-calibration; do
+  rm -f "$DATA/Documents/RawLog-diagnostika.txt"
+  xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
+  wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
+  sleep 12
+  xcrun simctl io "$DEVICE" screenshot "shots/$name.png"
+done
+
+for name in record record-appleLog record-portrait record-film record-anamorphic; do
   rm -f "$DATA/Documents/RawLog-diagnostika.txt"
   xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo "$name" > /dev/null
   wait_for "$DATA/Documents/RawLog-diagnostika.txt" "Kodeky" 40 || true
@@ -49,6 +58,9 @@ xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo portrait-li
 sleep 8
 xcrun simctl io "$DEVICE" screenshot shots/library.png
 cp "$DATA"/Documents/*.mov shots/ || true
+# Data gyroskopu pro Gyroflow: hlavička a první řádky.
+cp "$DATA"/Documents/*.gcsv shots/ || true
+for f in shots/*.gcsv; do [ -e "$f" ] && { echo "$f: $(wc -l < "$f") řádků"; head -16 "$f"; }; done
 
 # Export všemi způsoby, výsledky se porovnávají se známou scénou.
 xcrun simctl launch --terminate-running-process "$DEVICE" $APP -demo export > /dev/null
@@ -68,6 +80,7 @@ done
 NEWEST=$(ls "$DATA"/Documents/*.mov | tail -1)
 echo "Klipů před pádem $BEFORE, po pádu $(ls "$DATA"/Documents/*.mov | wc -l)"
 cp "$NEWEST" shots/crash/po-padu.mov || true
+cp "${NEWEST%.mov}.gcsv" shots/crash/po-padu.gcsv || true
 rm -f "$DATA/Documents/RawLog-diagnostika.txt"
 xcrun simctl launch "$DEVICE" $APP -demo landscape > /dev/null
 wait_for "$DATA/Documents/RawLog-diagnostika.txt" "ZÁCHRANA" 40 || true

@@ -197,6 +197,168 @@ check("zpráva od kamery: pořadí", report.map { $0.text } == [
     "Bez projektu", "Bez klapky", "Klip · c.mov",
 ])
 check("pokusy česky", [0, 1, 3, 5].map { Shot.takesText($0) } == ["Zatím bez pokusu", "1 pokus", "3 pokusy", "5 pokusů"])
+// Gyroskop: hlavička pro Gyroflow, řádky v celých číslech a spojení se zrychlením
+let gyroHeader = GyroHeader(id: "iPhone16,1", app: "RawLog 3.0", videoFile: "RawLog_2026-12-20_01-34-07_AppleLog2.mov",
+                            lens: "13mm 0.5× ultra, wide", start: Date(timeIntervalSince1970: 1_800_000_000),
+                            readoutMilliseconds: nil)
+let headerText = GyroLog.header(gyroHeader)
+let headerLines = headerText.split(separator: "\n").map(String.init)
+check("gcsv: hlavička se vejde do 500 bajtů ASCII", headerText.utf8.count < 500 && headerText.allSatisfy { $0.isASCII })
+check("gcsv: začátek, osy a sloupce", headerLines.first == "GYROFLOW IMU LOG" && headerLines.contains("version,1.3")
+      && headerLines.contains("orientation,XYZ") && headerLines.last == "t,gx,gy,gz,ax,ay,az"
+      && headerLines.contains("tscale,0.000001") && headerLines.contains("gscale,0.000010"))
+check("gcsv: každý údaj hlavičky má právě dvě pole", headerLines.dropFirst().dropLast().allSatisfy {
+    $0.split(separator: ",", omittingEmptySubsequences: false).count == 2 })
+check("gcsv: objektiv bez čárky a ×", headerLines.contains("lens_info,13mm 0.5x ultra_ wide")
+      && !headerText.contains("frame_readout_time"))
+var withReadout = gyroHeader
+withReadout.readoutMilliseconds = 15.5
+check("gcsv: doba vyčtení, když je známá", GyroLog.header(withReadout).contains("frame_readout_time,15.500\nframe_readout_direction,0"))
+let oneRow = GyroLog.row(MotionSample(time: 0.0123456, rotation: SIMD3(0.1, -0.2, 0.00001), acceleration: SIMD3(1, 0, -0.5)))
+check("gcsv: řádek", oneRow == "12346,10000,-20000,1,10000,0,-5000\n")
+let merged = GyroLog.merge(gyro: [(time: 9.995, value: SIMD3<Double>(1, 0, 0)), (time: 10.005, value: SIMD3<Double>(0, 1, 0))],
+                           accel: [(time: 9.99, value: SIMD3<Double>(-1, 0, 0)), (time: 10.01, value: SIMD3<Double>(-1, 0.2, 0))],
+                           start: 10)
+let mergedTimes = merged.map { $0.time }
+check("gcsv: čas od prvního snímku", mergedTimes.count == 2 && close(mergedTimes[0], -0.005, 1e-12)
+      && close(mergedTimes[1], 0.005, 1e-12))
+let mergedAccel: [SIMD3<Double>] = merged.map { $0.acceleration }
+check("gcsv: zrychlení dopočítané a otočené", mergedAccel.count == 2 && close(mergedAccel[0].x, 1, 1e-12)
+      && close(mergedAccel[0].y, -0.05, 1e-12) && close(mergedAccel[1].y, -0.15, 1e-12))
+check("gcsv: gyroskop beze změny", merged.count == 2 && merged[1].rotation == SIMD3<Double>(0, 1, 0))
+check("gcsv: rezerva před a po klipu", GyroLog.keeps(9.8, start: 10, end: nil) && !GyroLog.keeps(9.6, start: 10, end: nil)
+      && GyroLog.keeps(20.2, start: 10, end: 20) && !GyroLog.keeps(20.4, start: 10, end: 20))
+check("gcsv: soubor vedle klipu", GyroLog.file(for: URL(fileURLWithPath: "/tmp/a/RawLog_1.mov")).path == "/tmp/a/RawLog_1.gcsv")
+
+// Nasazený anamorfot: poměr pixelu v celých číslech a narovnaný náhled
+let aspects = AnamorphicSqueeze.allCases.map { "\($0.pixelAspect.horizontal):\($0.pixelAspect.vertical)" }
+check("anamorfot: poměry pixelu", aspects == ["1:1", "4:3", "3:2", "31:20", "8:5", "9:5", "2:1"])
+for squeeze in AnamorphicSqueeze.allCases.dropFirst() {
+    let text = squeeze.rawValue.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "×", with: "")
+    let named = Double(text) ?? 0
+    check("anamorfot: \(squeeze.rawValue) odpovídá názvu", abs(squeeze.factor - named) < 0.005)
+}
+let squeezed = AnamorphicSqueeze.x200.unsqueezed(width: 4032, height: 3024)
+check("anamorfot: narovnaný rozměr", squeezed.width == 8064 && squeezed.height == 3024
+      && AnamorphicSqueeze.x133.unsqueezed(width: 3840, height: 2160).width == 5120)
+let wideRatio = AnamorphicSqueeze.x200.shownRatio(width: 3840, height: 2160, upright: false)
+let tallRatio = AnamorphicSqueeze.x200.shownRatio(width: 3840, height: 2160, upright: true)
+check("anamorfot: náhled naležato a na výšku", close(wideRatio, 7680.0 / 2160, 1e-12) && close(tallRatio, 2160.0 / 7680, 1e-12)
+      && close(AnamorphicSqueeze.off.shownRatio(width: 4032, height: 3024, upright: true), 0.75, 1e-12))
+
+// Značky ostření: průběh přejezdu a sekvence
+for easing in FocusEasing.allCases {
+    check("ostření: \(easing.rawValue) začne a skončí přesně", easing.value(0) == 0 && easing.value(1) == 1
+          && easing.value(-1) == 0 && easing.value(2) == 1)
+    let steps = stride(from: 0.0, through: 1.0, by: 0.05).map { easing.value($0) }
+    check("ostření: \(easing.rawValue) jede jen jedním směrem", zip(steps, steps.dropFirst()).allSatisfy { $0.0 <= $0.1 })
+}
+check("ostření: rychlý konec dojíždí rychleji", FocusEasing.fastEnd.value(0.5) < FocusEasing.linear.value(0.5)
+      && FocusEasing.fastEnd.value(0.95) - FocusEasing.fastEnd.value(0.9) > FocusEasing.smooth.value(0.95) - FocusEasing.smooth.value(0.9))
+var styles: [FocusMark: FocusStyle] = [:]
+styles[.c] = FocusStyle(name: "Okno", seconds: nil, easing: nil, inSequence: false)
+let chosen = FocusSequence.marks(saved: [.e, .a, .c, .d], styles: styles)
+check("ostření: sekvence v pořadí bez vyřazených", chosen == [.a, .d, .e])
+check("ostření: sekvence krok za krokem", FocusSequence.next(after: nil, in: chosen) == .a
+      && FocusSequence.next(after: .a, in: chosen) == .d && FocusSequence.next(after: .e, in: chosen) == .a)
+check("ostření: sekvence pokračuje i od vyřazené značky", FocusSequence.next(after: .c, in: chosen) == .d
+      && FocusSequence.next(after: .b, in: []) == nil)
+check("ostření: název značky", FocusStyle(name: " Okno ").title(.c) == "C Okno" && FocusStyle().title(.b) == "B")
+
+// Kalibrace objektivu: bílá zeď s přechodem světla, osou mimo střed, šumem a jednou skvrnou
+var seed: UInt64 = 12345
+func gaussian() -> Double {
+    func uniform() -> Double {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return (Double(seed >> 11) + 0.5) / Double(UInt64(1) << 53)
+    }
+    return (-2 * log(uniform())).squareRoot() * cos(2 * Double.pi * uniform())
+}
+let truthFalloff = LensFalloff(red: SIMD3(4.2, -3.4, 1.3), green: LensFalloff.curve, blue: SIMD3(3.5, -2.9, 1.1),
+                               center: SIMD2(0.03, -0.02))
+func wallGrid(noise: Double, level: Double = 0.3, spot: Bool = true) -> FalloffGrid {
+    var grid = FalloffGrid(columns: 48, rows: 36, width: 4032, height: 3024, values: [], clipped: 0)
+    for row in 0..<grid.rows {
+        for column in 0..<grid.columns {
+            let p = grid.place(column, row)
+            let d = p - truthFalloff.center
+            let dark = truthFalloff.ev(r2: d.x * d.x + d.y * d.y)
+            let light = log2(level) + 0.15 * p.x - 0.10 * p.y
+            var v = SIMD3<Double>()
+            for c in 0..<3 { v[c] = exp2(light - dark[c] + noise * gaussian()) }
+            if spot && row == 10 && column == 30 { v *= 0.7 } // skvrna na zdi
+            grid.values.append(v)
+        }
+    }
+    return grid
+}
+let fitted = FalloffFit.fit(wallGrid(noise: 0.004), frames: 20)
+check("kalibrace: hladká zeď projde", fitted.problem == nil && fitted.falloff != nil)
+if let found = fitted.falloff {
+    check("kalibrace: osa mimo střed", simd_length(found.center - truthFalloff.center) < 0.01)
+    var worst = 0.0
+    let grid = wallGrid(noise: 0, spot: false)
+    for row in 0..<grid.rows {
+        for column in 0..<grid.columns {
+            let p = grid.place(column, row)
+            let a = p - found.center, b = p - truthFalloff.center
+            let e = found.ev(r2: simd_dot(a, a)) - truthFalloff.ev(r2: simd_dot(b, b))
+            worst = max(worst, simd_reduce_max(simd_abs(e)))
+        }
+    }
+    check("kalibrace: oprava sedí do 0,02 EV v každém místě a barvě (\(worst))", worst < 0.02)
+    check("kalibrace: přechod světla se zahodí", close(fitted.lighting, 2 * (0.15 * 0.15 + 0.10 * 0.10).squareRoot(), 0.02))
+    check("kalibrace: rohy před a po", fitted.cornerBefore > 1.5 && abs(fitted.cornerAfter) < 0.01
+          && fitted.colorBefore.x < -0.1 && fitted.colorBefore.y > 0.1 && abs(fitted.colorAfter.x) < 0.01)
+}
+var clippedWall = wallGrid(noise: 0.004)
+clippedWall.clipped = 0.01
+check("kalibrace: přepálená plocha", FalloffFit.fit(clippedWall, frames: 20).problem == FalloffFit.tooBright)
+check("kalibrace: tmavá plocha", FalloffFit.fit(wallGrid(noise: 0.004, level: 0.01), frames: 20).problem == FalloffFit.tooDark)
+check("kalibrace: hrubá plocha", FalloffFit.fit(wallGrid(noise: 0.08), frames: 20).problem == FalloffFit.notSmooth)
+var brighterWall = wallGrid(noise: 0, spot: false)
+brighterWall.values = brighterWall.values.map { $0 * 1.3 }
+let plainWall = wallGrid(noise: 0, spot: false)
+if let twice = FalloffGrid.average([plainWall, brighterWall]) {
+    let ratio = twice.values[100].y / twice.values[900].y, wanted = plainWall.values[100].y / plainWall.values[900].y
+    check("kalibrace: průměr snímků s cuknutím expozice", abs(ratio - wanted) < 1e-9)
+} else {
+    check("kalibrace: průměr snímků", false)
+}
+
+// EV zóny a bodové měření
+check("zóny: třináct barev, uprostřed šedá", ExposureZones.palette.count == 13
+      && ExposureZones.color(0) == SIMD3<Double>(0.50, 0.50, 0.50))
+check("zóny: hranice po půl clony", ExposureZones.zone(luminance: 0.18, exposure: 0.18, clip: 4) == 0
+      && ExposureZones.zone(luminance: 0.18 * exp2(2.4), exposure: 0.1, clip: 4) == 2
+      && ExposureZones.zone(luminance: 0.18 * exp2(2.6), exposure: 0.1, clip: 4) == 3
+      && ExposureZones.zone(luminance: 0.18 * exp2(-2.6), exposure: 0.01, clip: 4) == -3)
+check("zóny: krajní a přepal", ExposureZones.zone(luminance: 1e-6, exposure: 0, clip: 4) == -6
+      && ExposureZones.zone(luminance: 30, exposure: 3, clip: 4) == 6
+      && ExposureZones.zone(luminance: 3, exposure: 3.9, clip: 4) == nil
+      && ExposureZones.color(nil) == ExposureZones.clipped)
+// Barvy v shaderu se musí shodovat s legendou.
+if let shader = try? String(contentsOfFile: "App/Pipeline/Shaders.metal", encoding: .utf8),
+   let opening = shader.range(of: "zonePalette[13] = {"),
+   let end = shader.range(of: "};", range: opening.upperBound..<shader.endIndex) {
+    let numbers = shader[opening.upperBound..<end.lowerBound]
+        .replacingOccurrences(of: "float3(", with: " ").replacingOccurrences(of: ")", with: " ")
+        .replacingOccurrences(of: "f", with: " ").split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == "\r" })
+        .compactMap { Double($0) }
+    let swiftNumbers = ExposureZones.palette.flatMap { [$0.x, $0.y, $0.z] }
+    check("zóny: shader a legenda mají stejné barvy", numbers == swiftNumbers)
+} else {
+    check("zóny: paleta v Shaders.metal", false)
+}
+let greyCode = 0.69336945 + 0.08550479 * log2(0.18 + 0.00964052)
+check("bodové měření: Apple Log zpět", close(ExposureZones.appleLogInverse(greyCode), 0.18, 1e-9))
+let greySpot = ExposureZones.spot([SIMD4<Double>](repeating: SIMD4(greyCode, greyCode, greyCode, 1), count: 81),
+                                  clip: 0.18 * 8)
+check("bodové měření: šedá", greySpot.map { close($0.fromGrey, 0, 1e-6) && close($0.toClip, 3, 1e-6) } ?? false)
+let cornerSpot = ExposureZones.spot([SIMD4(greyCode, greyCode, greyCode, 0.5)], clip: 0.18 * 8)
+check("bodové měření: zesvětlený roh má víc rezervy", cornerSpot.map { close($0.toClip, 4, 1e-6) } ?? false)
+check("bodové měření: text", SpotReading(fromGrey: 1.26, toClip: 2.44).text == "+1,3 EV od šedé · 2,4 EV do přepalu"
+      && SpotReading(fromGrey: 4, toClip: 0).text == "+4,0 EV od šedé · přepal")
 
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

@@ -230,7 +230,7 @@ final class CameraHardware {
 
     /// Plynule přejede z místa, kde objektiv právě je. Každý další povel k ostření přejezd ukončí;
     /// `done` se pak nezavolá.
-    func pullFocus(to target: Float, duration: Double, done: @escaping (Error?) -> Void) {
+    func pullFocus(to target: Float, duration: Double, easing: FocusEasing = .smooth, done: @escaping (Error?) -> Void) {
         stopPull()
         guard let device, device.isLockingFocusWithCustomLensPositionSupported else {
             done(nil)
@@ -238,7 +238,7 @@ final class CameraHardware {
         }
         let from = device.lensPosition
         let end = min(max(target, 0), 1)
-        pull = FocusPull(duration: duration, queue: queue) { [weak self] part in
+        pull = FocusPull(duration: duration, easing: easing, queue: queue) { [weak self] part in
             guard let self else { return }
             let position = part >= 1 ? end : from + (end - from) * Float(part)
             do {

@@ -118,6 +118,7 @@ enum LogTags {
             lines.append(String(format: "Datový tok: %.0f Mb/s", rate / 1_000_000))
         }
         let all = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
+        lines.append("Poměr pixelu: \(PixelAspectTag.read(all) ?? "neuveden (1:1)")")
         for (label, key) in [("Primární barvy", kCVImageBufferColorPrimariesKey),
                              ("Přenosová funkce", kCVImageBufferTransferFunctionKey),
                              ("Matice YCbCr", kCVImageBufferYCbCrMatrixKey),
@@ -227,6 +228,10 @@ final class ClipRecorder {
     private let timecode: TimecodeTrack?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let target: LogTarget
+    /// Poměr pixelu, který jde i na každý buffer. Nil = bez značky.
+    private let bufferAspect: (horizontal: Int, vertical: Int)?
+    /// Jestli zapisovač značku poměru pixelu přijal.
+    let pixelAspectTagged: Bool
     private let frameDuration: CMTime
     private var start: CMTime?
     private var lastIndex = -1
@@ -235,7 +240,7 @@ final class ClipRecorder {
 
     init(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
          megabits: Int, rotation: CGFloat, details: ClipDetails, audioSettings: [String: Any]?,
-         timecode wantsTimecode: Bool = true) throws {
+         pixelAspect: (horizontal: Int, vertical: Int)? = nil, timecode wantsTimecode: Bool = true) throws {
         self.url = url
         self.target = target
         frameDuration = rate.duration
@@ -253,24 +258,46 @@ final class ClipRecorder {
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ]
         // Vzorový buffer se značkami řekne zapisovači předem, jaké barvy přijdou.
-        var sample: CVPixelBuffer?
-        CVPixelBufferCreate(nil, width, height, codec.pixelFormat, attributes as CFDictionary, &sample)
-        var hint: CMVideoFormatDescription?
-        if let sample {
-            LogTags.apply(target, to: sample)
-            CMVideoFormatDescriptionCreateForImageBuffer(
-                allocator: nil, imageBuffer: sample, formatDescriptionOut: &hint)
+        func makeHint(_ aspect: (horizontal: Int, vertical: Int)?) -> CMVideoFormatDescription? {
+            var sample: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, codec.pixelFormat, attributes as CFDictionary, &sample)
+            var hint: CMVideoFormatDescription?
+            if let sample {
+                LogTags.apply(target, to: sample)
+                if let aspect { PixelAspectTag.attach(aspect, to: sample) }
+                CMVideoFormatDescriptionCreateForImageBuffer(
+                    allocator: nil, imageBuffer: sample, formatDescriptionOut: &hint)
+            }
+            return hint
         }
 
         let settings = codec.settings(width: width, height: height, rate: rate, megabits: megabits)
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw SimpleError("\(codec.rawValue) v tomto rozlišení iPhone neumí")
         }
-        var videoInput: AVAssetWriterInput!
-        try ObjCTry.run {
-            videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: hint)
+        // Poměr pixelu pro nasazený anamorfot. Když ho zapisovač odmítne, klip se natočí bez značky.
+        var videoInput: AVAssetWriterInput?
+        var tagged: (horizontal: Int, vertical: Int)?
+        if let pixelAspect, pixelAspect.horizontal != pixelAspect.vertical {
+            for candidate in PixelAspectTag.settings(settings, pixelAspect)
+            where videoInput == nil && writer.canApply(outputSettings: candidate, forMediaType: .video) {
+                let hint = makeHint(pixelAspect)
+                try? ObjCTry.run {
+                    videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: candidate, sourceFormatHint: hint)
+                }
+                if videoInput != nil { tagged = pixelAspect }
+            }
         }
-        video = videoInput
+        if videoInput == nil {
+            let hint = makeHint(nil)
+            try ObjCTry.run {
+                videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: hint)
+            }
+        }
+        guard let made = videoInput else { throw SimpleError("Nejde založit obrazovou stopu") }
+        bufferAspect = tagged
+        pixelAspectTagged = tagged != nil
+        video = made
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: rotation)
         video.metadata = details.trackItems
@@ -308,17 +335,18 @@ final class ClipRecorder {
     /// Když zápis nejde spustit se stopou časového kódu, zkusí se to ještě bez ní.
     static func make(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
                      megabits: Int, rotation: CGFloat, details: ClipDetails,
-                     audioSettings: [String: Any]?) throws -> ClipRecorder {
+                     audioSettings: [String: Any]?,
+                     pixelAspect: (horizontal: Int, vertical: Int)? = nil) throws -> ClipRecorder {
         do {
             return try ClipRecorder(url: url, codec: codec, target: target, width: width, height: height, rate: rate,
                                     megabits: megabits, rotation: rotation, details: details,
-                                    audioSettings: audioSettings, timecode: true)
+                                    audioSettings: audioSettings, pixelAspect: pixelAspect, timecode: true)
         } catch {
             // Nepovedený pokus mohl založit soubor a přes existující soubor zapisovač nezačne.
             try? FileManager.default.removeItem(at: url)
             return try ClipRecorder(url: url, codec: codec, target: target, width: width, height: height, rate: rate,
                                     megabits: megabits, rotation: rotation, details: details,
-                                    audioSettings: audioSettings, timecode: false)
+                                    audioSettings: audioSettings, pixelAspect: pixelAspect, timecode: false)
         }
     }
 
@@ -326,7 +354,11 @@ final class ClipRecorder {
         guard let pool = adaptor.pixelBufferPool else { return nil }
         var buffer: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        if let buffer { LogTags.apply(target, to: buffer) }
+        if let buffer {
+            LogTags.apply(target, to: buffer)
+            // Stejný poměr na vstupu i výstupu, aby enkodér obraz nepřepočítával.
+            if let bufferAspect { PixelAspectTag.attach(bufferAspect, to: buffer) }
+        }
         return buffer
     }
 

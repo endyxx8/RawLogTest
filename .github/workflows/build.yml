@@ -21,6 +21,7 @@ jobs:
         run: |
           swiftc -O App/Pipeline/ColorScience.swift App/Pipeline/Scopes.swift App/Pipeline/GreyCard.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
             App/Pipeline/TimecodeMath.swift App/Projects/ShotList.swift App/Gallery/CameraFacts.swift App/Gallery/CameraReport.swift \
+            App/Camera/GyroLog.swift App/Camera/Anamorphic.swift App/Camera/FocusMarks.swift App/Pipeline/LensFalloff.swift App/Pipeline/ExposureZones.swift \
             Tests/FilmLookReference.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
       - name: Sestavení
