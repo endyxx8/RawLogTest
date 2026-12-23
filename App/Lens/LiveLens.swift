@@ -9,7 +9,6 @@ final class LiveLens: @unchecked Sendable {
         var film = FilmTexture.off
         var turns = 0
         var equivalent = 24.0
-        var recording = false
         var allowed = true
     }
 
@@ -43,12 +42,11 @@ final class LiveLens: @unchecked Sendable {
         set { locked { wish.turns = newValue } }
     }
     func setEquivalent(_ focal: Double) { if focal >= 10, focal <= 400 { locked { wish.equivalent = focal } } }
-    func setRecording(_ on: Bool) { locked { wish.recording = on } }
 
     /// Vrací false, když se má ukázat snímek tak, jak přišel. Jinak `done` dostane hotový, nebo se snímek vynechá.
     func take(_ frame: MonitorFrame, time: Double, done: @escaping (MonitorFrame) -> Void) -> Bool {
         let (now, free) = locked { () -> (Wish, Bool) in
-            let on = wish.settings.isOn && wish.allowed && !wish.recording && failures < 3
+            let on = wish.settings.isOn && wish.allowed && failures < 3
             guard on else { return (Wish(), false) }
             defer { busy = true }
             return (wish, !busy)

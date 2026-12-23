@@ -117,7 +117,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
-    private let liveLens = LiveLens()
+    private let lensPreview = LiveLens()
     let scopes = ScopeMaker()
     let microphone = Microphone()
     let gyro = GyroRecorder()
@@ -161,7 +161,7 @@ final class CameraEngine: NSObject, ObservableObject {
     var quarterTurns = 0 {
         didSet {
             monitor.quarterTurns = quarterTurns
-            liveLens.turns = quarterTurns
+            lensPreview.turns = quarterTurns
             scopes.quarterTurns = quarterTurns
         }
     }
@@ -335,7 +335,7 @@ final class CameraEngine: NSObject, ObservableObject {
                           falloff: falloff)
         work.async { self.recipe = next }
         monitor.settings = settings
-        liveLens.update(settings)
+        lensPreview.update(settings)
         scopes.kind = settings.scope
     }
 
@@ -1062,7 +1062,7 @@ final class CameraEngine: NSObject, ObservableObject {
         }
 
         let exif = frame.metadata["{Exif}"] as? [String: Any]
-        if let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.doubleValue { liveLens.setEquivalent(focal) }
+        if let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.doubleValue { lensPreview.setEquivalent(focal) }
         probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
         // Při záznamu platí nastavení z jeho začátku.
         let corners = take?.settings.fixCorners ?? recipe.fixCorners
@@ -1116,7 +1116,7 @@ final class CameraEngine: NSObject, ObservableObject {
         if case .success(let frame) = result {
             // Napodobený objektiv se počítá déle než snímek, do náhledu proto přijde o chvilku později.
             let monitor = self.monitor
-            if take != nil || !liveLens.take(frame, time: time, done: { monitor.publish($0, time: 0) }) {
+            if take != nil || !lensPreview.take(frame, time: time, done: { monitor.publish($0, time: 0) }) {
                 monitor.publish(frame, time: time)
             }
             scopes.look(at: frame)
