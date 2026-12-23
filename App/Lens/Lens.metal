@@ -408,9 +408,11 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
     float far = max(reach.sample(lensSmooth, uv, level(0.0f)).x * p.blur.x, abs(own));
     if (far < 0.35f) { out.write(image.sample(lensSmooth, uv, level(0.0f)), gid); return; }
 
-    float rings = clamp(ceil(far), 2.0f, p.blur.y);
+    // Velké kotoučky ve 4K potřebují víc kruhů, jinak by v nich byl vidět vzorek. Při přehrávání stačí málo.
+    float most = p.blur.y > 8.0f ? max(p.blur.y, min(far / 4.0f, 22.0f)) : p.blur.y;
+    float rings = clamp(ceil(far), 2.0f, ceil(most));
     float spacing = (far + 0.5f) / rings;
-    float detail = max(log2(spacing * 0.85f), 0.0f);
+    float detail = max(log2(spacing * mix(0.85f, 1.4f, smoothstep(1.0f, 2.0f, spacing))), 0.0f);
     float2 place = (at - 0.5f * size) / (0.5f * length(size));
     float4 sum = float4(0.0f), over = float4(0.0f);
     float3 weightSum = float3(0.0f), nearSum = float3(0.0f);
@@ -443,7 +445,7 @@ kernel void lensBlur(texture2d<float> image [[texture(0)]],
             }
             float u = min(d / R, 1.0f);
             k *= max(1.0f + p.shape.w * (r > 0.0f ? 1.0f : -1.0f) * (2.0f * u * u - 1.0f), 0.0f);
-            float area = 1.0f / (R * R);
+            float area = (ring < 0.5f ? 0.75f : 1.0f) / (R * R);
             float4 c = image.sample(lensSmooth, q, level(size1 < 1.0f ? 0.0f : detail));
             float3 wk = k * area;
             total += wk.y;

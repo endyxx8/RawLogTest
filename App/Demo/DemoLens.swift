@@ -49,8 +49,8 @@ enum DemoLens {
         var lines: [String] = []
         let clips = ((try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "mov" }.sorted { $0.path < $1.path }
-        func job(_ name: String, seconds: Double, film: FilmTexture = .off, _ change: (inout LensSettings) -> Void) async {
-            guard let clip = clips.first else { return lines.append("CHYBA: chybí klip") }
+        func job(_ name: String, seconds: Double, second: Bool = false, film: FilmTexture = .off, _ change: (inout LensSettings) -> Void) async {
+            guard let clip = second ? clips.last : clips.first else { return lines.append("CHYBA: chybí klip") }
             var recipe = LensRecipe(), options = ExportOptions(look: .log)
             recipe.settings = scene
             recipe.equivalent = 50
@@ -87,6 +87,15 @@ enum DemoLens {
                 $0.anamorphic = true
                 $0.kind = kind
             }
+        }
+        await job("slunce", seconds: 0.04, second: true) {
+            $0.depth = false
+            $0.anamorphic = true
+        }
+        // Kotoučky tak velké, jaké bývají ve 4K.
+        await job("velke", seconds: 0.04) {
+            $0.side = .back
+            $0.boost = 3
         }
         await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
         await job("film", seconds: 0.04, film: .mm35) { $0.depth = false }
