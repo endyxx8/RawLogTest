@@ -461,8 +461,8 @@ for _ in 0..<3 { hold.add(SIMD3(0, -0.9, -0.3)) }
 check("držení: z mála měření se nerozhoduje", hold.winner == nil)
 for _ in 0..<12 { hold.add(SIMD3(-1, 0, 0)) }
 check("držení: rozhodne většina záběru", hold.winner == 0)
-var steady = SettleWatch(), raised = SettleWatch()
-check("zámek: ustálený obraz hned", steady.ready(time: 0.01, flat: false, adjusting: false, off: 0.1, moving: false))
+var calm = SettleWatch(), raised = SettleWatch()
+check("zámek: ustálený obraz hned", calm.ready(time: 0.01, flat: false, adjusting: false, off: 0.1, moving: false))
 check("zámek: ze země počká", !raised.ready(time: 0, flat: true, adjusting: false, off: 0, moving: false)
       && !raised.ready(time: 0.8, flat: false, adjusting: true, off: 1.5, moving: true)
       && !raised.ready(time: 1.2, flat: false, adjusting: false, off: 0.1, moving: false)

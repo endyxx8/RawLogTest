@@ -45,7 +45,9 @@ jobs:
             App/Lens/ShutterMotion.swift App/Camera/HoldSense.swift \
             Tests/FilmLookReference.swift Tests/main.swift -o /tmp/colortest
           /tmp/colortest
+      # Aplikace se přeloží i po chybě v testech, ať jedno kolo ukáže všechno. Běh tím stejně neprojde.
       - name: Sestavení
+        if: ${{ !cancelled() }}
         run: |
           xcodegen generate
           xcodebuild -project RawLog.xcodeproj -scheme RawLog -configuration Release \
