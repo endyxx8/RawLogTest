@@ -57,11 +57,23 @@ Klepnutím klip přehraješ v normálních barvách. Dole přepínáš vzhledy v
 
 Při exportu se vybraný vzhled zapeče jen do nové kopie. Filmový vzhled jde taky poslat jako soubor .cube a použít v DaVinci Resolve na původní log. Vzhledy filmů jsou vlastní: křivka světla, zabarvení stínů a světel i sytost sedmi barev jsou dopočítané ze zhruba 50 záběrů z každého filmu. Nejde o oficiální LUT.
 
-Hvězdičkou v seznamu označíš dobrý záběr, přejetím doprava přidáš hodnocení a poznámku. **Seznam pro DaVinci** vyrobí tabulku se scénami, pokusy, poznámkami a vzhledy, v Resolve ji načteš přes File > Import Metadata To > Media Pool.
+Hvězdičkou v seznamu označíš dobrý záběr, přejetím doprava přidáš hodnocení a poznámku. **Seznam pro DaVinci** vyrobí tabulku se scénami, pokusy, poznámkami, vzhledy a údaji o kameře, v Resolve ji načteš přes File > Import Metadata To > Media Pool.
 
 Když aplikace při natáčení spadne nebo dojde baterie, po dalším spuštění sama dokončí rozdělaný klip a dá ho do galerie. Chybět může nanejvýš pár posledních sekund.
 
 **Exportovat video** vyrobí hotové video pro sdílení: vybereš vzhled, výřez (2.39:1, 16:9, 9:16 a další), jeho polohu a rozlišení. Aplikaci při exportu nech otevřenou. Export ulož do Fotek nebo sdílej, po zavření se z aplikace smaže. Původní klip zůstane.
+
+## Projekty a seznam záběrů
+
+V klapce je tlačítko **Záběry**. Otevře projekty: každý má seznam záběrů se scénou, číslem, popisem, velikostí (velký celek až velký detail), poznámkou k objektivu a pohybu a obrázkem ze storyboardu. Záběry píšeš jeden za druhým do horního pole, třeba „12A/3 celek, Petr vchází“ nebo jen popis. Celý seznam vložíš v nabídce **Vložit seznam záběrů**, jeden záběr na řádek, řádek „Scéna 5“ platí pro další řádky.
+
+Klepnutím na záběr se nastaví klapka (projekt, scéna, záběr a další volný pokus) a zapne se. Nad tlačítky v obraze je pak vidět, co se točí a kolik je pokusů. Klepnutím na lištu se vrátíš do seznamu, šipkou přejdeš na další nehotový záběr. Obrázek ze storyboardu jde ukázat v rohu nebo průsvitně přes obraz, do záznamu se nezapisuje. Hvězdička u klipu označí záběr jako hotový.
+
+## Údaje o kameře
+
+Ke každému klipu se uloží ISO, závěrka (úhel i čas), bílá, objektiv, ohnisko přepočtené na 35 mm, snímková frekvence, rozměr, kodek, log, film, počet vynechaných snímků a časový kód začátku. Když se hodnota za záznamu měnila, třeba ISO v automatice, uloží se rozsah. V galerii je najdeš podržením prstu na klipu, **Údaje o kameře**. Jdou i do **Seznamu pro DaVinci** pod názvy polí z DaVinci Resolve. Tlačítko se stránkou vedle něj vyrobí **zprávu od kamery** jako PDF nebo text, seřazenou podle projektu, scény, záběru a pokusu.
+
+Klip má stopu s časovým kódem podle denního času, bez vynechávání čísel. U 23,976 a 29,97 fps se počítá 24 a 30 čísel na vteřinu.
 
 ## Film
 

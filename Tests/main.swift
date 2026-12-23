@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-// Spouští se při sestavení v cloudu: swiftc App/ColorScience.swift Tests/main.swift
+// Spouští se při sestavení v cloudu, seznam souborů je v .github/workflows/build.yml
 
 var failures = 0
 func check(_ name: String, _ ok: Bool) {
@@ -123,6 +123,80 @@ check("vektorskop: šedá uprostřed a terčíky uvnitř", simd_length(greyPlace
 // Světlá pleť převedená do Rec.709, odpovídá poli 7 v ukázkové scéně
 let skin = ScopeMath.chroma(SIMD3<Double>(0.645, 0.490, 0.401))
 check("vektorskop: pleť leží u své čáry", close(atan2(skin.y, skin.x) * 180 / Double.pi, ScopeMath.skinAngle, 8))
+
+// Časový kód: denní čas na číslo snímku a zpět, bez vynechávání čísel
+for base in [24, 25, 30] {
+    let noon = TimecodeMath.frame(secondsOfDay: 12 * 3600 + 34 * 60 + 56 + 0.5, base: base)
+    check("časový kód \(base): poledne", TimecodeMath.text(frame: noon, base: base) == "12:34:56:\(String(format: "%02d", base / 2))")
+    check("časový kód \(base): text a zpět", TimecodeMath.frame(text: TimecodeMath.text(frame: noon, base: base), base: base) == noon)
+    let late = TimecodeMath.frame(text: "23:59:59:\(base - 1)", base: base) ?? -1
+    check("časový kód \(base): po půlnoci znovu od nuly", TimecodeMath.sample(second: 1, start: late, base: base).frame == base - 1
+          && TimecodeMath.sample(second: 1, start: late, base: base).index == base)
+}
+check("časový kód: 23,976 počítá 24 čísel za vteřinu", TimecodeMath.frame(secondsOfDay: 1, base: 24) == 24)
+check("časový kód: neplatný text", TimecodeMath.frame(text: "10:00:00:25", base: 25) == nil
+      && TimecodeMath.frame(text: "10:00:00", base: 25) == nil)
+check("časový kód: bajty od nejvyššího", TimecodeMath.bytes(frame: 0x01020304) == [1, 2, 3, 4]
+      && TimecodeMath.frame(bytes: TimecodeMath.bytes(frame: 2_073_599)) == 2_073_599)
+
+// Seznam záběrů z textu
+let pasted = ShotParser.parse("""
+    Scéna 12A
+    - celek, Petr vchází
+    12A/3 polodetail: Petr si sedá
+    detail ruky na klice
+
+    Scéna 4, záběr 7 – PD, Jana telefonuje
+    13B-2 VC
+    8-10 lidí v baru
+    2) Velký detail, oči
+    """)
+let parsedText = pasted.map { "\($0.label) \($0.size?.rawValue ?? "-") \($0.text)" }
+check("záběry: počet", pasted.count == 7)
+check("záběry: rozpoznané řádky", parsedText == [
+    "12A/1 C Petr vchází", "12A/3 PD Petr si sedá", "12A/4 D detail ruky na klice", "4/7 PD Jana telefonuje",
+    "13B/2 VC ", "13B/3 - 8-10 lidí v baru", "13B/2 VD oči",
+])
+let continued = ShotParser.parse("Petr odchází", after: pasted)
+check("záběry: číslování pokračuje", continued.first?.label == "13B/4" && continued.first?.size == nil)
+var project = FilmProject(name: "Zkouška", shots: pasted)
+project.shots[0].done = true
+project.shots[2].done = true
+check("záběry: hotovo a další", project.progress == "2 z 7 hotovo" && project.next(after: pasted[1].id)?.id == pasted[3].id
+      && project.next(after: pasted[6].id)?.id == pasted[1].id)
+
+// Údaje o kameře a tabulka pro DaVinci
+var facts = CameraFacts()
+facts.fps = "23.976"
+facts.add(iso: 100)
+facts.add(iso: 400)
+facts.add(shutter: 0.5 * 1001 / 24000)
+facts.add(kelvin: 5604)
+facts.add(kelvin: 5596)
+facts.focal35 = 24
+check("kamera: rozsah ISO", facts.isoText == "100–400" && facts.davinci["ISO"] == "100-400")
+check("kamera: závěrka", facts.shutterText == "180° (1/48)" && facts.davinci["Shutter Angle"] == "180"
+      && facts.davinci["Shutter Speed"] == "1/48")
+check("kamera: bílá", facts.whiteText == "5600 K" && facts.davinci["White Point (Kelvin)"] == "5600")
+let sheet = MetadataTable.csv(fixed: ["File Name"], optional: ["ISO", "Lens Type"],
+                              rows: [["File Name": "a.mov", "ISO": "100"], ["File Name": "b, c.mov"]])
+check("tabulka: prázdný sloupec chybí", sheet == "\u{FEFF}File Name,ISO\r\na.mov,100\r\n\"b, c.mov\",\r\n")
+
+// Zpráva od kamery: projekt, scéna podle čísla, záběr a pokus
+var reportFacts = CameraFacts()
+reportFacts.fps = "25"
+reportFacts.add(iso: 200)
+let report = CameraReport.lines([
+    ReportClip(name: "b.mov", project: "Film", scene: "10", shot: 1, take: 2),
+    ReportClip(name: "a.mov", project: "Film", scene: "2", shot: 1, take: 1, good: true, facts: reportFacts),
+    ReportClip(name: "c.mov"),
+], title: "Film", date: Date(timeIntervalSince1970: 0), zone: TimeZone(identifier: "UTC")!)
+check("zpráva od kamery: pořadí", report.map { $0.text } == [
+    "Zpráva od kamery: Film", "1. 1. 1970 0:00:00, klipů: 3", "Projekt Film", "Scéna 2", "Záběr 1",
+    "Pokus 1 · dobrý · a.mov", "ISO 200 · 25 fps", "Scéna 10", "Záběr 1", "Pokus 2 · b.mov",
+    "Bez projektu", "Bez klapky", "Klip · c.mov",
+])
+check("pokusy česky", [0, 1, 3, 5].map { Shot.takesText($0) } == ["Zatím bez pokusu", "1 pokus", "3 pokusy", "5 pokusů"])
 
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

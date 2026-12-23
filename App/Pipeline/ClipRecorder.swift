@@ -124,7 +124,7 @@ enum LogTags {
                              ("Log křivka", kCVImageBufferLogTransferFunctionKey)] {
             lines.append("\(label): \(all[key as String].map { "\($0)" } ?? "neuvedeno")")
         }
-        return lines
+        return lines + (await TimecodeTrack.report(url))
     }
 }
 
@@ -218,10 +218,13 @@ final class ClipRecorder {
     private(set) var filled = 0   // zopakované snímky místo chybějících
     private(set) var rejected = 0 // enkodér nestíhal
     private(set) var audioBuffers = 0
+    /// Časový kód prvního snímku, nil = soubor stopu s časovým kódem nemá.
+    var startTimecode: String? { timecode?.failed == false ? timecode?.startText : nil }
 
     private let writer: AVAssetWriter
     private let video: AVAssetWriterInput
     private let audio: AVAssetWriterInput?
+    private let timecode: TimecodeTrack?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let target: LogTarget
     private let frameDuration: CMTime
@@ -231,7 +234,8 @@ final class ClipRecorder {
     private var waitingAudio: [CMSampleBuffer] = []
 
     init(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
-         megabits: Int, rotation: CGFloat, details: ClipDetails, audioSettings: [String: Any]?) throws {
+         megabits: Int, rotation: CGFloat, details: ClipDetails, audioSettings: [String: Any]?,
+         timecode wantsTimecode: Bool = true) throws {
         self.url = url
         self.target = target
         frameDuration = rate.duration
@@ -285,8 +289,37 @@ final class ClipRecorder {
             }
         }
         audio = audioInput
+        timecode = wantsTimecode ? Self.addTimecode(rate: rate, to: writer, video: video) : nil
         guard writer.startWriting() else { throw writer.error ?? SimpleError("Zápis nejde spustit") }
         ClipRescue.open(url)
+    }
+
+    /// Bez stopy s časovým kódem se točí dál, jen ho soubor mít nebude.
+    private static func addTimecode(rate: FrameRate, to writer: AVAssetWriter, video: AVAssetWriterInput) -> TimecodeTrack? {
+        guard let track = TimecodeTrack.make(rate: rate), writer.canAdd(track.input) else { return nil }
+        writer.add(track.input)
+        let type = AVAssetTrack.AssociationType.timecode.rawValue
+        if video.canAddTrackAssociation(withTrackOf: track.input, type: type) {
+            try? ObjCTry.run { video.addTrackAssociation(withTrackOf: track.input, type: type) }
+        }
+        return track
+    }
+
+    /// Když zápis nejde spustit se stopou časového kódu, zkusí se to ještě bez ní.
+    static func make(url: URL, codec: ClipCodec, target: LogTarget, width: Int, height: Int, rate: FrameRate,
+                     megabits: Int, rotation: CGFloat, details: ClipDetails,
+                     audioSettings: [String: Any]?) throws -> ClipRecorder {
+        do {
+            return try ClipRecorder(url: url, codec: codec, target: target, width: width, height: height, rate: rate,
+                                    megabits: megabits, rotation: rotation, details: details,
+                                    audioSettings: audioSettings, timecode: true)
+        } catch {
+            // Nepovedený pokus mohl založit soubor a přes existující soubor zapisovač nezačne.
+            try? FileManager.default.removeItem(at: url)
+            return try ClipRecorder(url: url, codec: codec, target: target, width: width, height: height, rate: rate,
+                                    megabits: megabits, rotation: rotation, details: details,
+                                    audioSettings: audioSettings, timecode: false)
+        }
     }
 
     func makeBuffer() -> CVPixelBuffer? {
@@ -303,6 +336,9 @@ final class ClipRecorder {
         if start == nil {
             start = startTime
             writer.startSession(atSourceTime: startTime)
+            // Snímek vznikl o chvilku dřív, než sem došel.
+            let late = (CMClockGetTime(CMClockGetHostTimeClock()) - startTime).seconds
+            timecode?.begin(at: Date().addingTimeInterval(-min(max(late.isFinite ? late : 0, 0), 2)))
             let queued = waitingAudio
             waitingAudio = []
             queued.forEach { appendAudio($0) }
@@ -318,6 +354,7 @@ final class ClipRecorder {
             written += 1
             lastBuffer = buffer
         }
+        if let start, lastIndex >= 0 { timecode?.catchUp(index: lastIndex, sessionStart: start) }
     }
 
     private func push(_ buffer: CVPixelBuffer, index: Int) -> Bool {
@@ -357,6 +394,7 @@ final class ClipRecorder {
         writer.endSession(atSourceTime: start + CMTimeMultiply(frameDuration, multiplier: Int32(lastIndex + 1)))
         video.markAsFinished()
         audio?.markAsFinished()
+        timecode?.input.markAsFinished()
         writer.finishWriting { [writer] in
             completion(writer.status == .completed ? nil : writer.error ?? SimpleError("Zápis selhal"))
         }

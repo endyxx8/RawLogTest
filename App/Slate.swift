@@ -3,10 +3,14 @@ import Foundation
 /// Klapka: který záběr se zrovna točí. Vypnutá nemění názvy souborů ani nic jiného.
 struct Slate: Codable, Equatable {
     var on = false
-    var project = ""
+    var project = "" {
+        didSet { if project != oldValue { shotID = nil } }
+    }
     private(set) var scene = "1"
     private(set) var shot = 1
     private(set) var take = 1
+    /// Záběr ze seznamu. Ruční změna scény, záběru nebo projektu ho odpojí.
+    private(set) var shotID: UUID?
 
     var text: String { "Scéna \(scene) · záběr \(shot) · pokus \(take)" }
 
@@ -16,6 +20,7 @@ struct Slate: Codable, Equatable {
         guard !next.isEmpty, next != scene else { return }
         scene = next
         take = 1
+        shotID = nil
     }
 
     /// Posune číslo scény, písmeno za ním zmizí: po 12A jde 13.
@@ -34,6 +39,18 @@ struct Slate: Codable, Equatable {
         guard next != shot else { return }
         shot = next
         take = 1
+        shotID = nil
+    }
+
+    /// Klapka podle záběru ze seznamu. Rovnou se zapne.
+    mutating func choose(project name: String, scene: String, shot number: Int, take next: Int, id: UUID) {
+        on = true
+        project = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        let clean = String(scene.trimmingCharacters(in: .whitespacesAndNewlines).prefix(16))
+        self.scene = clean.isEmpty ? "1" : clean
+        shot = min(max(number, 1), 999)
+        take = min(max(next, 1), 999)
+        shotID = id
     }
 
     mutating func stepTake(by step: Int) { take = min(max(take + step, 1), 999) }
@@ -46,7 +63,9 @@ struct Slate: Codable, Equatable {
 
     /// Údaje, které si klip ponese v galerii.
     var note: ClipNote {
-        ClipNote(project: project.isEmpty ? nil : project, scene: scene, shot: shot, take: take)
+        var note = ClipNote(project: project.isEmpty ? nil : project, scene: scene, shot: shot, take: take)
+        note.shotID = shotID
+        return note
     }
 
     /// Do názvu souboru jen písmena a číslice bez háčků, ostatní by mohlo jinde dělat potíže.

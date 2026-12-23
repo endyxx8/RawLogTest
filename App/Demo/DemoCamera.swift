@@ -178,6 +178,7 @@ enum DemoScript {
         default: break
         }
         engine.settings = s
+        DemoShots.prepare(name, engine: engine)
         let landscape = !name.contains("portrait")
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))

@@ -50,6 +50,9 @@ struct ClipNoteSheet: View {
                 } footer: {
                     Text("Název souboru zůstane, jak byl při natočení. Opravené údaje jsou v galerii a v seznamu pro DaVinci.")
                 }
+                Section {
+                    NavigationLink("Údaje o kameře") { CameraFactsView(name: name) }
+                }
             }
             .navigationTitle("O klipu")
             .navigationBarTitleDisplayMode(.inline)
@@ -84,6 +87,7 @@ struct ClipListBar: View {
     let clips: [URL]
     @ObservedObject var notes = ClipNotes.shared
     @State private var file: URL?
+    @State private var reporting = false
 
     /// Živý náhled překresluje galerii pořád dokola, seznam se proto skládá, až když se změní jeho obsah.
     private struct Content: Equatable {
@@ -103,7 +107,15 @@ struct ClipListBar: View {
                         .fixedSize()
                 }
             }
+            Button { reporting = true } label: {
+                Image(systemName: "doc.richtext")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Zpráva od kamery")
         }
+        .sheet(isPresented: $reporting) { CameraReportSheet(project: nil) }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.bar)
