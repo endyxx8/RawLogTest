@@ -1,0 +1,28 @@
+name: Modely
+on:
+  workflow_dispatch:
+  push:
+    paths: [Tools/modely.py, .github/workflows/modely.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  # Linux je desetkrát levnější než Mac a převod stačí udělat jednou.
+  modely:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - run: pip install -q "torch==2.7.*" --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -q "coremltools==9.0" "transformers==4.57.*" "numpy<2.3" pillow
+      - run: python Tools/modely.py
+      - run: |
+          zip -qry modely.zip *.mlpackage
+          ls -la modely.zip
+          gh release view modely >/dev/null 2>&1 || gh release create modely --title "Modely" --notes "Převedené modely pro sestavení."
+          gh release upload modely modely.zip --clobber

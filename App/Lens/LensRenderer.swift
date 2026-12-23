@@ -1,0 +1,676 @@
+import CoreVideo
+import Metal
+import simd
+
+/// Musí odpovídat struktuře v Lens.metal.
+private struct LensParams {
+    var size = SIMD4<Float>()
+    var layout = SIMD4<UInt32>()
+    var blur = SIMD4<Float>()
+    var shape = SIMD4<Float>(1, 1, 0, 0)
+    var light = SIMD4<Float>()
+    var streak = SIMD4<Float>()
+    var flare = SIMD4<Float>()
+    var warp = SIMD4<Float>(0, 1, 1, 0)
+    var stored = SIMD4<Float>()
+}
+
+/// Musí odpovídat struktuře LensFilm v Lens.metal.
+private struct LensFilm {
+    var amount = SIMD4<Float>()
+    var steps = SIMD4<Float>()
+    var layers = SIMD4<Float>()
+    var curve = SIMD4<Float>()
+    var place = SIMD4<Float>()
+    var flips = SIMD4<Float>(1, 1, 1, 1)
+    var extra = SIMD4<Float>()
+}
+
+/// Musí odpovídat struktuře v Lens.metal.
+private struct GhostParams {
+    var place = SIMD4<Float>()
+    var color = SIMD4<Float>()
+}
+
+/// Jaký film patří ke klipu a jestli už je v záznamu.
+struct LensTexture: Equatable {
+    var film = FilmTexture.off
+    /// Klip má zrno ze záznamu. Doplní se jen tam, kde ho rozostření smazalo.
+    var baked = true
+}
+
+/// Co objektiv v posledním snímku zjistil, pro ukazatele v přehrávači.
+struct LensReadout: Equatable {
+    /// Místo ostření ve vzpřímeném obrazu 0–1.
+    var place = CGPoint(x: 0.5, y: 0.5)
+    var face = false
+    /// Odhad vzdálenosti ostré roviny v metrech.
+    var distance = 2.0
+}
+
+/// Spočítá snímek tak, jak by ho nakreslil velký nebo anamorfotický objektiv. Vstup i výstup je log.
+/// Jedna instance patří jednomu vláknu a pamatuje si předchozí snímek kvůli stálosti ve videu.
+final class LensRenderer {
+    enum Quality {
+        /// Při přehrávání: malý obraz, bez sítě na vlasy.
+        case fast
+        /// Stojící snímek a export.
+        case full
+    }
+
+    let device: MTLDevice
+    private let commands: MTLCommandQueue
+    private let library: MTLLibrary
+    private let cache: CVMetalTextureCache
+    private var states: [String: MTLComputePipelineState] = [:]
+    private var textures: [String: MTLTexture] = [:]
+    private var nets: [String: LensNet] = [:]
+    private var grain: MTLTexture?
+    private var profile: (width: Int, buffer: MTLBuffer)?
+    private let peakBuffer: MTLBuffer
+    private let blank: MTLTexture
+
+    private(set) var readout = LensReadout()
+
+    // Stav z předchozího snímku
+    private var lastTime: Double?
+    private var lastDepth: Plane?
+    private var lastGray: CVPixelBuffer?
+    private var lastFocus: Float?
+    private var lastFar: Float?
+    private var lastScale: Double?
+    private var lastPeak: Float?
+    private var hasAlpha: Set<String> = []
+
+    init() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else { throw SimpleError("Metal není k dispozici") }
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .shared
+        guard let cache, let peak = device.makeBuffer(length: 16, options: .storageModeShared),
+              let blank = device.makeTexture(descriptor: d) else { throw SimpleError("Málo paměti GPU") }
+        blank.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [Float16](repeating: 0, count: 4),
+                      bytesPerRow: 8)
+        self.device = device
+        self.commands = commands
+        self.library = library
+        self.cache = cache
+        self.peakBuffer = peak
+        self.blank = blank
+    }
+
+    /// Další snímek na předchozí nenavazuje.
+    func reset() {
+        lastTime = nil
+        lastDepth = nil
+        lastGray = nil
+        lastFocus = nil
+        lastFar = nil
+        lastScale = nil
+        lastPeak = nil
+        hasAlpha = []
+    }
+
+    /// Rozměr rychlého náhledu v uloženém otočení.
+    static func fastSize(_ clip: ClipSource) -> (width: Int, height: Int) {
+        let scale = min(1, 1344 / Double(max(clip.width, clip.height)))
+        func even(_ v: Int) -> Int { max(Int((Double(v) * scale / 4).rounded()) * 4, 4) }
+        return (even(clip.width), even(clip.height))
+    }
+
+    /// Velikost výsledku určuje `output`, otočení a formát má stejné jako vstup.
+    func render(_ image: CVPixelBuffer, clip: ClipSource, settings: LensSettings, equivalent: Double, texture: LensTexture,
+                time: Double, quality: Quality, into output: CVPixelBuffer) throws {
+        // Skok v čase nebo střih: nic z minulého snímku neplatí.
+        if let last = lastTime, time < last - 0.001 || time > last + 0.3 { reset() }
+        defer { lastTime = time }
+        let turned = clip.quarterTurns % 2 == 1
+        let outWidth = CVPixelBufferGetWidth(output), outHeight = CVPixelBufferGetHeight(output)
+        let w = turned ? outHeight : outWidth, h = turned ? outWidth : outHeight
+        let hw = max(w / 2, 1), hh = max(h / 2, 1)
+        var keep: [CVMetalTexture] = []
+        guard let sourceLuma = wrap(image, 0, .r16Unorm, .shaderRead, &keep),
+              let sourceChroma = wrap(image, 1, .rg16Unorm, .shaderRead, &keep),
+              let luma = wrap(output, 0, .r16Unorm, .shaderWrite, &keep),
+              let chroma = wrap(output, 1, .rg16Unorm, .shaderWrite, &keep) else {
+            throw SimpleError("GPU nemůže číst snímky klipu")
+        }
+
+        var p = LensParams()
+        p.size = SIMD4(Float(w), Float(h), Float(hw), Float(hh))
+        p.layout = SIMD4(UInt32(clip.quarterTurns), clip.is420 ? 1 : 0, 0, 0)
+        p.stored = SIMD4(Float(sourceLuma.width), Float(sourceLuma.height), 1, 0)
+
+        // 1. Obraz v lineárním světle a poloviční kopie pro sítě
+        let sharp = try make("sharp", w, h, .rgba16Float)
+        let half = try make("half", hw, hh, .rgba16Float, mips: true)
+        let depthNet = settings.depth ? try net(wide: w >= h, matte: false) : nil
+        let depthFrame = depthNet.map { Self.frame($0, w, h) }
+        var gamut = Self.gamut(clip.profile)
+        memset(peakBuffer.contents(), 0, 16)
+        try run { encoder in
+            try self.step(encoder, "lensLoad", [sourceLuma, sourceChroma, sharp], w, h, &p)
+            encoder.setBuffer(self.peakBuffer, offset: 0, index: 1)
+            try self.step(encoder, "lensHalf", [sharp, half], hw, hh, &p)
+        } mips: { [half] }
+        if let depthNet, var frame = depthFrame {
+            try run { encoder in
+                encoder.setBuffer(depthNet["image"], offset: 0, index: 1)
+                encoder.setBytes(&frame, length: 16, index: 2)
+                encoder.setBytes(&gamut, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+                try self.step(encoder, "lensNetInput", [half], depthNet.width, depthNet.height, &p)
+            }
+        }
+        let found = Float(ColorScience.decodeAppleLog(Double(peakBuffer.contents().load(as: UInt32.self)) / 65535))
+        let peak = lastPeak.map { $0 * 0.8 + found * 0.2 } ?? found
+        lastPeak = peak
+        p.light = SIMD4(peak, settings.depth ? Float(settings.fringe) : 0, min(max(0.3 * peak, 1.2), 4), 5)
+
+        // 2. Hloubka, ostření a vrstvy
+        var split: LensSplit?
+        var zoom = 1.0
+        if let depthNet, let frame = depthFrame {
+            let depth = try measureDepth(depthNet, frame: frame, quality: quality)
+            let focus = self.focus(depth.plane, faces: depth.faces, settings: settings, equivalent: equivalent, time: time)
+            split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side)
+            let focal = LensOptics.focal(equivalent: equivalent, format: settings.format)
+            let radius = LensOptics.infinityRadius(focal: focal, aperture: settings.aperture, distance: focus.distance,
+                                                   format: settings.format, width: Double(hw)) * settings.boost
+            p.blur = SIMD4(Float(min(radius, 0.045 * Double(hw))), quality == .full ? 13 : 5, Float(settings.blades), 1)
+            p.shape.z = Float(settings.catEye)
+            p.shape.w = Float(settings.ring)
+            if settings.breathing { zoom = min(LensOptics.breathing(focal: focal, distance: focus.distance), 1.12) }
+        }
+        if settings.anamorphic { p.shape.x = Float(1 / max(settings.squeeze, 1)) }
+
+        // 3. Vrstvy a jejich rozostření
+        let bright = try make("bright", hw, hh, .rgba16Float, mips: true)
+        try run { encoder in try self.step(encoder, "lensBright", [half, bright], hw, hh, &p) } mips: { [bright] }
+        let composed: MTLTexture
+        if let split {
+            composed = try focusImage(sharp: sharp, bright: bright, split: split, params: &p, gamut: &gamut, quality: quality)
+        } else {
+            composed = sharp
+        }
+
+        // 4. Odlesky, tvar obrazu, film a uložení
+        try finish(composed, bright: bright, settings: settings, texture: texture, zoom: zoom, quality: quality,
+                   params: &p,
+                   luma: luma, chroma: chroma)
+        withExtendedLifetime(keep) {}
+    }
+
+    // MARK: Hloubka a ostření
+
+    private func measureDepth(_ net: LensNet, frame: SIMD4<Float>, quality: Quality) throws -> (plane: Plane, faces: [CGRect]) {
+        let width = Int(frame.z), height = Int(frame.w)
+        let raw = try net.run()
+        var plane = Plane(width, height)
+        for y in 0..<height { for x in 0..<width { plane[x, y] = max(Float(raw[y * net.width + x]), 0) } }
+        let gray = LensEye.gray(net["image"], netWidth: net.width, netHeight: net.height, width: width, height: height)
+        let faces = gray.map { LensEye.faces($0) } ?? []
+
+        var flow: (x: [Float], y: [Float])?
+        if let old = lastDepth, old.width == width, old.height == height {
+            if quality == .full, let gray, let lastGray { flow = LensEye.flow(from: lastGray, to: gray) }
+            var moved = old
+            if let flow {
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = y * width + x
+                        let u = Int((Float(x) + flow.x[i] * Float(width)).rounded())
+                        let v = Int((Float(y) + flow.y[i] * Float(height)).rounded())
+                        moved.values[i] = old[min(max(u, 0), width - 1), min(max(v, 0), height - 1)]
+                    }
+                }
+            }
+            var new: [Float] = [], before: [Float] = []
+            for i in stride(from: 0, to: plane.values.count, by: 29) {
+                new.append(plane.values[i])
+                before.append(moved.values[i])
+            }
+            let fit = DepthScale.fit(new, to: before)
+            // Měřítko se pomalu vrací k tomu, co říká síť, aby se chyba nehromadila.
+            let a = 1 + (fit.a - 1) * 0.95, b = fit.b * 0.95
+            let floor = max(plane.quantile(0.5), 0.05)
+            for i in 0..<plane.values.count {
+                let value = max(plane.values[i] * a + b, 0), old = moved.values[i]
+                guard flow != nil else { plane.values[i] = value; continue }
+                let change = abs(value - old) / max(old, floor)
+                let t = min(max((change - 0.06) / 0.10, 0), 1)
+                plane.values[i] = value + (old - value) * 0.7 * (1 - t * t * (3 - 2 * t))
+            }
+        }
+        lastDepth = plane
+        lastGray = gray
+        if let flow {
+            var pairs = [Float16](repeating: 0, count: width * height * 2)
+            for i in 0..<width * height {
+                pairs[2 * i] = Float16(flow.x[i])
+                pairs[2 * i + 1] = Float16(flow.y[i])
+            }
+            let texture = try make("flow", width, height, .rg16Float, shared: true)
+            texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: pairs, bytesPerRow: width * 4)
+        } else {
+            hasAlpha = [] // bez pohybu mezi snímky by se výřez při ustálení rozmazal
+        }
+        return (plane, faces)
+    }
+
+    private func focus(_ depth: Plane, faces: [CGRect], settings: LensSettings, equivalent: Double,
+                       time: Double) -> (value: Float, far: Float, distance: Double) {
+        let nowFar = depth.quantile(0.005)
+        let far = lastFar.map { $0 * 0.85 + nowFar * 0.15 } ?? nowFar
+        lastFar = far
+
+        func target(_ key: FocusKey) -> (value: Float, place: CGPoint, face: CGRect?) {
+            let place = CGPoint(x: key.x, y: key.y)
+            func gap(_ r: CGRect) -> CGFloat { hypot(r.midX - place.x, r.midY - place.y) }
+            if key.face, let face = faces.min(by: { gap($0) < gap($1) }) {
+                let radius = max(Int(Double(face.width) * Double(depth.width) * 0.2), 1)
+                return (depth.median(x: face.midX, y: face.midY, radius: radius), CGPoint(x: face.midX, y: face.midY), face)
+            }
+            return (depth.median(x: key.x, y: key.y, radius: max(depth.width / 80, 2)), place, nil)
+        }
+        let plan = settings.focus(at: time)
+        let to = target(plan.to)
+        var value = to.value
+        if plan.share < 1 {
+            let from = target(plan.from)
+            value = from.value + (to.value - from.value) * Float(plan.share)
+        } else if let lastFocus {
+            // Ostřič sleduje plynule, nereaguje na každé zachvění.
+            value = lastFocus + (to.value - lastFocus) * (abs(to.value - lastFocus) > 0.25 * max(to.value, 0.1) ? 0.35 : 0.2)
+        }
+        lastFocus = value
+
+        // Síť zná jen poměry. Skutečné měřítko dá velikost obličeje, nebo vzdálenost zadaná ručně.
+        var scale = lastScale
+        let share = Double(max(to.value - far, 0.02))
+        if let distance = settings.distance {
+            scale = share * distance
+        } else if let face = to.face ?? faces.max(by: { $0.width < $1.width }) {
+            let at = Double(max(depth.median(x: face.midX, y: face.midY, radius: 3) - far, 0.02))
+            let now = at * LensOptics.distance(faceWidth: face.width, equivalent: equivalent)
+            scale = lastScale.map { $0 * 0.9 + now * 0.1 } ?? now
+        }
+        let used = scale ?? share * 2
+        lastScale = used
+        let distance = min(max(used / Double(max(value - far, 0.02)), 0.2), 60)
+        readout = LensReadout(place: to.place, face: to.face != nil, distance: distance)
+        return (value, far, distance)
+    }
+
+    // MARK: Hloubka ostrosti
+
+    private func focusImage(sharp: MTLTexture, bright: MTLTexture, split: LensSplit, params p: inout LensParams,
+                            gamut: inout simd_float4x4, quality: Quality) throws -> MTLTexture {
+        var rest = bright
+        var over: Cut?, front: Cut?
+        if let layer = split.overlay { over = try cut(layer, "over", from: rest, params: &p, gamut: &gamut, quality: quality) }
+        if let over { rest = over.back }
+        let restForFront = rest
+        if let layer = split.front { front = try cut(layer, "front", from: rest, params: &p, gamut: &gamut, quality: quality) }
+        if let front { rest = front.back }
+
+        let backRadius = try upload("backRadius", split.back)
+        let backBlur = try blur("back", image: rest, radius: backRadius, plane: split.back, params: &p)
+        var frontRadius = blank, frontBlur = blank, overBlur = blank
+        if let front, let layer = split.front {
+            frontRadius = try upload("frontRadius", layer.radius)
+            frontBlur = try blur("front", image: front.front, radius: frontRadius, plane: layer.radius, params: &p)
+        }
+        if let over, let layer = split.overlay {
+            let radius = try upload("overRadius", layer.radius)
+            overBlur = try blur("over", image: over.front, radius: radius, plane: layer.radius, params: &p)
+        }
+        p.layout.z = front == nil ? 0 : 1
+        p.layout.w = over == nil ? 0 : 1
+        let out = try make("composed", sharp.width, sharp.height, .rgba16Float)
+        try run { encoder in
+            try self.step(encoder, "lensCompose",
+                          [sharp, backBlur, backRadius, front?.color ?? self.blank, frontBlur, frontRadius,
+                           front?.alpha ?? self.blank, front?.guide ?? self.blank, overBlur, over?.alpha ?? self.blank,
+                           restForFront, out], out.width, out.height, &p)
+        }
+        return out
+    }
+
+    private struct Cut {
+        let alpha: MTLTexture
+        let guide: MTLTexture
+        /// Doplněné pozadí v malém rozlišení.
+        let color: MTLTexture
+        /// Vrstva sama a obraz bez ní, poloviční rozlišení se zmenšeninami.
+        let front: MTLTexture
+        let back: MTLTexture
+    }
+
+    /// Vyřízne přední vrstvu i s vlasy a doplní, co je za ní.
+    private func cut(_ layer: LensLayer, _ name: String, from image: MTLTexture, params p: inout LensParams,
+                     gamut: inout simd_float4x4, quality: Quality) throws -> Cut {
+        let trimap = try upload(name + "Trimap", layer.trimap), away = try upload(name + "Away", layer.away)
+        let wide = image.width >= image.height
+        var aw = image.width / 2, ah = image.height / 2
+        var frame = SIMD4<Float>()
+        var matte: MTLBuffer?
+        if quality == .full {
+            let net = try self.net(wide: wide, matte: true)
+            frame = Self.frame(net, image.width, image.height)
+            aw = Int(frame.z)
+            ah = Int(frame.w)
+            var gamutCopy = gamut
+            try run { encoder in
+                encoder.setBytes(&frame, length: 16, index: 2)
+                encoder.setBytes(&gamutCopy, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+                encoder.setBuffer(net["image"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetInput", [image], net.width, net.height, &p)
+                encoder.setBuffer(net["trimap"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetTrimap", [trimap], net.width, net.height, &p)
+            }
+            let values = try net.run()
+            matte = device.makeBuffer(bytes: values, length: values.count * 2, options: .storageModeShared)
+            guard matte != nil else { throw SimpleError("Málo paměti GPU") }
+        }
+        let raw = try make(name + "Raw", aw, ah, .r16Float, mips: true)
+        let before = try make(name + "Before", aw, ah, .r16Float)
+        let alpha = try make(name + "Alpha", aw, ah, .r16Float, mips: true)
+        let guideRaw = try make(name + "GuideRaw", aw, ah, .rg16Float), guide = try make(name + "Guide", aw, ah, .rg16Float)
+        let steadied = hasAlpha.contains(name)
+        var steady: Float = steadied ? 0.6 : 0
+        var reach: Int32 = quality == .full ? 2 : 5
+        let flow = steadied ? textures["flow"] ?? blank : blank
+        try run { encoder in
+            if let matte {
+                encoder.setBuffer(matte, offset: 0, index: 1)
+                encoder.setBytes(&frame, length: 16, index: 2)
+                try self.step(encoder, "lensAlphaRaw", [trimap, raw], aw, ah, &p)
+            } else {
+                try self.step(encoder, "lensAlphaFast", [trimap, away, raw], aw, ah, &p)
+            }
+        } mips: { [raw] }
+        try run { encoder in
+            encoder.setBytes(&steady, length: 4, index: 1)
+            try self.step(encoder, "lensAlphaClean", [raw, away, before, flow, alpha], aw, ah, &p)
+        } mips: { [alpha] } copy: { [(alpha, before)] }
+        hasAlpha.insert(name)
+        try run { encoder in
+            encoder.setBytes(&reach, length: 4, index: 1)
+            try self.step(encoder, "lensGuide", [alpha, image, guideRaw], aw, ah, &p)
+            try self.step(encoder, "lensGuideSoft", [guideRaw, guide], aw, ah, &p)
+        }
+
+        let color = try paint(name, image: image, alpha: alpha, params: &p, rounds: quality == .full ? 10 : 4)
+        let front = try make(name + "Front", image.width, image.height, .rgba16Float, mips: true)
+        let back = try make(name + "Back", image.width, image.height, .rgba16Float, mips: true)
+        try run { encoder in
+            try self.step(encoder, "lensSplit", [image, alpha, guide, color, front, back], front.width, front.height, &p)
+        } mips: { [front, back] }
+        return Cut(alpha: alpha, guide: guide, color: color, front: front, back: back)
+    }
+
+    /// Odhad barvy pozadí pod vlasy a za osobou, od nejmenšího obrázku po velikost krytí.
+    private func paint(_ name: String, image: MTLTexture, alpha: MTLTexture, params p: inout LensParams,
+                       rounds: Int) throws -> MTLTexture {
+        var sizes = [(alpha.width, alpha.height)]
+        while let last = sizes.last, min(last.0, last.1) > 4 { sizes.append(((last.0 + 1) / 2, (last.1 + 1) / 2)) }
+        var result = blank
+        try run { encoder in
+            var front = self.blank, back = self.blank
+            for (level, size) in sizes.enumerated().reversed() {
+                let pair = try (0..<2).map { n in
+                    (try self.make("paintF\(level)\(n)", size.0, size.1, .rgba16Float),
+                     try self.make("\(name)PaintB\(level)\(n)", size.0, size.1, .rgba16Float))
+                }
+                let smallest = level == sizes.count - 1
+                // Na nejmenším obrázku se hodnoty musejí stihnout rozlít přes celou plochu.
+                for round in 0..<(smallest ? 24 : rounds) {
+                    var first: UInt32 = smallest && round == 0 ? 2 : 0
+                    encoder.setBytes(&first, length: 4, index: 1)
+                    let target = pair[round % 2]
+                    try self.step(encoder, "lensPaint", [image, alpha, front, back, target.0, target.1], size.0, size.1, &p)
+                    front = target.0
+                    back = target.1
+                }
+            }
+            result = back
+        }
+        return result
+    }
+
+    private func blur(_ name: String, image: MTLTexture, radius: MTLTexture, plane: Plane,
+                      params p: inout LensParams) throws -> MTLTexture {
+        let reach = try upload(name + "Reach", Self.reach(plane, infinity: p.blur.x, width: image.width))
+        let out = try make(name + "Blur", image.width, image.height, .rgba16Float)
+        try run { encoder in
+            try self.step(encoder, "lensBlur", [image, radius, reach, out], out.width, out.height, &p)
+        }
+        return out
+    }
+
+    /// Jak velké kotoučky sem můžou dosáhnout. V místech s malým rozostřením se pak projde jen malé okolí.
+    static func reach(_ plane: Plane, infinity: Float, width: Int) -> Plane {
+        var small = Plane(max(plane.width / 4, 1), max(plane.height / 4, 1))
+        for y in 0..<small.height {
+            for x in 0..<small.width {
+                var best: Float = 0
+                for j in 0..<4 {
+                    for i in 0..<4 { best = max(best, abs(plane[min(x * 4 + i, plane.width - 1), min(y * 4 + j, plane.height - 1)])) }
+                }
+                small[x, y] = best
+            }
+        }
+        guard infinity > 0, let largest = small.values.max(), largest > 0 else { return small }
+        let cells = Float(small.width) / Float(width) // z polovičních bodů na políčka
+        var out = small
+        var step = largest
+        for _ in 0..<4 {
+            var strong = small
+            for i in 0..<strong.values.count where strong.values[i] <= step * 0.5 { strong.values[i] = 0 }
+            let spread = PlaneMath.spread(strong, radius: Int((step * infinity * cells).rounded(.up)) + 1, largest: true)
+            for i in 0..<out.values.count { out.values[i] = max(out.values[i], min(spread.values[i], step)) }
+            step *= 0.5
+        }
+        return out
+    }
+
+    // MARK: Odlesky a film
+
+    private func finish(_ image: MTLTexture, bright: MTLTexture, settings: LensSettings, texture: LensTexture, zoom: Double, quality: Quality,
+                        params p: inout LensParams, luma: MTLTexture, chroma: MTLTexture) throws {
+        let w = image.width, h = image.height
+        var streak = blank, ghostImage = blank
+        p.warp = SIMD4(0, Float(zoom), Float(zoom), 0)
+        if settings.anamorphic {
+            let level = settings.kind.levels, color = settings.kind.streak
+            p.streak = SIMD4(color.x, color.y, color.z, Float(level.streak * settings.streak) * 0.9)
+            p.flare = SIMD4(Float(level.ghosts * settings.ghosts) * 0.02, Float(level.veil * settings.veil),
+                            Float(level.soft * settings.bend), Float(level.dark))
+            // Anamorfot při ostření mění hlavně výšku obrazu.
+            p.warp = SIMD4(Float(level.bend * settings.bend), Float(1 + (zoom - 1) * 0.4), Float(1 + (zoom - 1) * 1.6),
+                           settings.kind == .vintage ? 0.0012 : 0)
+            let lw = max(w / 8, 8), lh = max(h / 2, 8)
+            let lights = try make("lights", lw, lh, .rgba16Float, mips: true)
+            streak = try make("streak", lw, lh, .rgba16Float)
+            ghostImage = try make("ghosts", max(w / 4, 8), max(h / 4, 8), .rgba16Float)
+            if profile?.width != lw {
+                let values = LensFlare.streakProfile(width: lw)
+                guard let buffer = device.makeBuffer(bytes: values, length: values.count * 4, options: .storageModeShared) else {
+                    throw SimpleError("Málo paměti GPU")
+                }
+                profile = (lw, buffer)
+            }
+            var ghosts = LensFlare.ghosts.map { g in
+                GhostParams(place: SIMD4(g.place.x, g.place.y, g.size.x, g.size.y),
+                            color: SIMD4(g.color.x, g.color.y, g.color.z, g.power))
+            }
+            if settings.kind == .vintage { for i in ghosts.indices { ghosts[i].color = SIMD4(1, 0.62, 0.35, ghosts[i].color.w) } }
+            var count = UInt32(ghosts.count)
+            try run { encoder in try self.step(encoder, "lensLights", [bright, lights], lw, lh, &p) } mips: { [lights] }
+            let streakImage = streak, ghostTarget = ghostImage
+            try run { encoder in
+                encoder.setBuffer(self.profile?.buffer, offset: 0, index: 1)
+                try self.step(encoder, "lensStreak", [lights, streakImage], lw, lh, &p)
+                encoder.setBytes(&ghosts, length: MemoryLayout<GhostParams>.stride * ghosts.count, index: 1)
+                encoder.setBytes(&count, length: 4, index: 2)
+                try self.step(encoder, "lensGhosts", [lights, ghostTarget], ghostTarget.width, ghostTarget.height, &p)
+            }
+        }
+
+        let look = texture.film.look
+        var film = LensFilm()
+        var glow = blank, tile = blank
+        if texture.film != .off {
+            tile = try grainTile()
+            // Kolik světla je v záběru, podle toho se na filmu rozptylem zvedá černá.
+            // V malém náhledu by se zrno místo zprůměrování zvětšilo, proto je slabší.
+            let shrink = quality == .fast ? 1 + 0.6 * max(4032 / Float(max(w, h)) - 1, 0) : 1
+            film.amount = SIMD4(look.grain / shrink, look.halation, look.spill, look.fog + look.flare * 0.2)
+            let pixel: Float = 1.3 / 1024 * 4032 / Float(max(w, h))
+            film.steps = SIMD4(pixel / look.fine, pixel / look.coarse, (1 - look.share).squareRoot(), look.share.squareRoot())
+            film.layers = SIMD4(look.layers, 0.10)
+            film.curve = SIMD4(look.shadows, look.lights, look.fade.x, look.fade.y)
+            func shift() -> Float { Float(Int.random(in: 0..<1024)) / 1024 }
+            func flip() -> Float { Bool.random() ? 1 : -1 }
+            film.place = SIMD4(shift(), shift(), shift(), shift())
+            film.flips = SIMD4(flip(), flip(), flip(), flip())
+            film.extra.x = texture.baked ? 1 : 0
+            if !texture.baked {
+                let gw = max(w / 8, 1), gh = max(h / 8, 1)
+                let glows = [try make("glow0", gw, gh, .rgba16Float), try make("glow1", gw, gh, .rgba16Float)]
+                try run { encoder in
+                    try self.step(encoder, "lensGlow", [image, glows[0]], gw, gh, &p)
+                    for pass in 0..<2 {
+                        var step = SIMD2<Float>(Float(pass), look.reach)
+                        encoder.setBytes(&step, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                        try self.step(encoder, "glowBlur", [glows[pass], glows[1 - pass]], gw, gh, &p)
+                    }
+                }
+                glow = glows[0]
+            }
+        }
+        let out = try make("log", w, h, .rgba16Unorm)
+        let glowImage = glow, tileImage = tile, streakImage = streak, ghosts = ghostImage
+        try run { encoder in
+            encoder.setBytes(&film, length: MemoryLayout<LensFilm>.stride, index: 1)
+            try self.step(encoder, "lensFinish", [image, streakImage, ghosts, bright, glowImage, tileImage, out], w, h, &p)
+            try self.step(encoder, "lensPack", [out, luma, chroma], chroma.width, chroma.height, &p)
+        }
+    }
+
+    private func grainTile() throws -> MTLTexture {
+        if let grain { return grain }
+        let tile = try make("grain", 1024, 1024, .rgba16Float)
+        var p = LensParams()
+        try run { encoder in try self.step(encoder, "makeGrain", [tile], 1024, 1024, &p) }
+        grain = tile
+        return tile
+    }
+
+    // MARK: Pomocné
+
+    private func net(wide: Bool, matte: Bool) throws -> LensNet {
+        let name = (matte ? "Vlasy" : "Hloubka") + (wide ? "Sirka" : "Vyska")
+        if let ready = nets[name] { return ready }
+        let long = matte ? 1024 : 518, short = matte ? 768 : 392
+        let made = try LensNet(name, width: wide ? long : short, height: wide ? short : long,
+                               inputs: matte ? ["image": 3, "trimap": 1] : ["image": 3],
+                               output: matte ? "alpha" : "depth", device: device)
+        nets[name] = made
+        return made
+    }
+
+    /// Rozměr sítě a kolik z ní zabere obraz se zachovaným poměrem stran.
+    private static func frame(_ net: LensNet, _ w: Int, _ h: Int) -> SIMD4<Float> {
+        let scale = min(Double(net.width) / Double(w), Double(net.height) / Double(h))
+        let cw = min(Int((Double(w) * scale).rounded()), net.width), ch = min(Int((Double(h) * scale).rounded()), net.height)
+        return SIMD4(Float(net.width), Float(net.height), Float(cw), Float(ch))
+    }
+
+    private static func gamut(_ profile: LogTarget) -> simd_float4x4 {
+        let m = ColorScience.toRec709(profile)
+        func column(_ v: SIMD3<Double>) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), 0) }
+        return simd_float4x4(columns: (column(m.columns.0), column(m.columns.1), column(m.columns.2), SIMD4(0, 0, 0, 1)))
+    }
+
+    private func make(_ name: String, _ width: Int, _ height: Int, _ format: MTLPixelFormat, mips: Bool = false,
+                      shared: Bool = false) throws -> MTLTexture {
+        if let ready = textures[name], ready.width == width, ready.height == height, ready.pixelFormat == format { return ready }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: mips)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = shared ? .shared : .private
+        guard let texture = device.makeTexture(descriptor: d) else { throw SimpleError("Málo paměti GPU") }
+        textures[name] = texture
+        return texture
+    }
+
+    private func upload(_ name: String, _ plane: Plane) throws -> MTLTexture {
+        let texture = try make(name, plane.width, plane.height, .r16Float, shared: true)
+        let half = plane.values.map { Float16($0) }
+        texture.replace(region: MTLRegionMake2D(0, 0, plane.width, plane.height), mipmapLevel: 0, withBytes: half,
+                        bytesPerRow: plane.width * 2)
+        return texture
+    }
+
+    private func step(_ encoder: MTLComputeCommandEncoder, _ name: String, _ list: [MTLTexture], _ width: Int, _ height: Int,
+                      _ p: inout LensParams) throws {
+        let state: MTLComputePipelineState
+        if let ready = states[name] {
+            state = ready
+        } else {
+            guard let function = library.makeFunction(name: name) else { throw SimpleError("Chybí shader \(name)") }
+            state = try device.makeComputePipelineState(function: function)
+            states[name] = state
+        }
+        encoder.setComputePipelineState(state)
+        encoder.setBytes(&p, length: MemoryLayout<LensParams>.stride, index: 0)
+        for (i, texture) in list.enumerated() { encoder.setTexture(texture, index: i) }
+        let across = state.threadExecutionWidth, down = state.maxTotalThreadsPerThreadgroup / across
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (width + across - 1) / across, height: (height + down - 1) / down, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: across, height: down, depth: 1))
+    }
+
+    /// Jedna dávka práce pro GPU, po ní zmenšeniny a kopie. Čeká na konec, výsledky hned potřebuje procesor.
+    private func run(_ work: (MTLComputeCommandEncoder) throws -> Void, mips: () -> [MTLTexture] = { [] },
+                     copy: () -> [(MTLTexture, MTLTexture)] = { [] }) throws {
+        guard let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
+            throw SimpleError("Nejde připravit práci pro GPU")
+        }
+        do {
+            try work(encoder)
+        } catch {
+            encoder.endEncoding()
+            throw error
+        }
+        encoder.endEncoding()
+        let small = mips(), copies = copy()
+        if !small.isEmpty || !copies.isEmpty, let blit = buffer.makeBlitCommandEncoder() {
+            for texture in small where texture.mipmapLevelCount > 1 { blit.generateMipmaps(for: texture) }
+            for (from, to) in copies {
+                blit.copy(from: from, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                          sourceSize: MTLSize(width: from.width, height: from.height, depth: 1),
+                          to: to, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+            }
+            blit.endEncoding()
+        }
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        if let error = buffer.error { throw error }
+    }
+
+    private func wrap(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat, _ usage: MTLTextureUsage,
+                      _ keep: inout [CVMetalTexture]) -> MTLTexture? {
+        guard CVPixelBufferGetPlaneCount(buffer) == 2 else { return nil }
+        var texture: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(
+            nil, cache, buffer, [kCVMetalTextureUsage: usage.rawValue] as CFDictionary, format,
+            CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &texture)
+        guard let texture, let result = CVMetalTextureGetTexture(texture) else { return nil }
+        keep.append(texture)
+        return result
+    }
+}

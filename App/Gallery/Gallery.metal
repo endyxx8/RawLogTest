@@ -12,7 +12,14 @@ struct GalleryParams {
     float4 crop;    // výřez v otočeném (vzpřímeném) obrazu, v pixelech klipu: x, y, šířka, výška
     float4 target;  // x, y = rozměr výsledku; z, w = Kr a Kb výstupní matice YCbCr
     uint4 options;  // x = vzhled (0 log, 1 Rec.709, 2 LUT), y = otočení po 90°, z = 1 pro klip 4:2:0
-    float4 extra;   // x = síla vzhledu 0-1, y = kde na displeji začíná vzhled při porovnání, 0 = všude
+    float4 extra;   // x = síla vzhledu 0-1, y = kde na displeji začíná vzhled při porovnání, 0 = všude,
+                    // z = kolikrát je obraz stlačený anamorfotem, w = ztmavení okrajů
+    float4 gains;   // zesílení červené, zelené a modré (už ne v clonách), w = kontrast
+    float4 tone;    // x = stíny, y = světla v clonách, z = sytost, w = 1, když se korekce počítá
+    float4 low;     // posun barev ve stínech, středu a světlech v clonách
+    float4 mid;
+    float4 high;
+    float4 label;   // popisek ve výsledném obrazu: x, y, šířka, výška v pixelech, nulová šířka = žádný
 };
 
 struct GalleryVertexOut {
@@ -56,7 +63,8 @@ static inline float3 galleryDecode(texture2d<float> luma, texture2d<float> chrom
 // Log RGB v místě `p`. Při zmenšování se průměruje celá plocha výsledného pixelu, jinak by obraz zrnil.
 static inline float3 galleryEncoded(texture2d<float> luma, texture2d<float> chroma,
                                     constant GalleryParams &params, float2 p) {
-    float2 size = float2(luma.get_width(), luma.get_height());
+    // Klip z anamorfotu se ukazuje roztažený: řádky v souboru jsou nahuštěné k sobě.
+    float2 size = float2(luma.get_width(), float(luma.get_height()) / params.extra.z);
     float2 footprint = params.crop.zw / params.target.xy;
     int taps = clamp(int(ceil(max(footprint.x, footprint.y) - 0.01f)), 1, 6);
     float3 sum = float3(0.0f);
@@ -64,10 +72,40 @@ static inline float3 galleryEncoded(texture2d<float> luma, texture2d<float> chro
         for (int i = 0; i < taps; i++) {
             float2 shift = (float2(float(i), float(j)) + 0.5f) / float(taps) - 0.5f;
             float2 q = galleryToSource(p + shift * footprint, size, params.options.y);
+            q.y *= params.extra.z;
             sum += galleryDecode(luma, chroma, q, params.options.z == 1u);
         }
     }
     return clamp(sum / float(taps * taps), 0.0f, 1.0f);
+}
+
+static inline float galleryLog(float r) {
+    const float r0 = -0.05641088f, rt = 0.01f, c = 47.28711236f;
+    const float beta = 0.00964052f, gamma = 0.08550479f, delta = 0.69336945f;
+    if (r >= rt) { return gamma * log2(r + beta) + delta; }
+    return r >= r0 ? c * (r - r0) * (r - r0) : 0.0f;
+}
+
+// Korekce klipu, stejný výpočet je v ClipGrade.swift. `uv` je místo ve výřezu kvůli ztmavení okrajů.
+static inline float3 galleryGrade(float3 code, constant GalleryParams &params, float2 uv) {
+    if (params.tone.w < 0.5f) { return code; }
+    const float stop = 0.08550479f, grey = 0.48827246f;
+    const float3 weights = float3(0.2627f, 0.6780f, 0.0593f);
+    float3 v = float3(galleryLog(galleryLogInverse(code.x) * params.gains.x),
+                      galleryLog(galleryLogInverse(code.y) * params.gains.y),
+                      galleryLog(galleryLogInverse(code.z) * params.gains.z));
+    v = grey + (v - grey) * params.gains.w;
+    float s = (dot(v, weights) - grey) / stop;
+    float dark = 1.0f - smoothstep(-3.0f, 0.0f, s), bright = smoothstep(0.0f, 3.0f, s);
+    float inDark = (1.0f - smoothstep(-3.5f, -0.5f, s)) * smoothstep(-8.0f, -4.5f, s);
+    float move = params.tone.x * inDark + params.tone.y * smoothstep(0.5f, 3.5f, s);
+    float3 color = params.low.xyz * dark + params.mid.xyz * (1.0f - dark - bright) + params.high.xyz * bright;
+    v += (color + move) * stop;
+    float base = dot(v, weights);
+    v = base + (v - base) * params.tone.z;
+    float edge = length(uv * 2.0f - 1.0f) / 1.41421356f;
+    v -= params.extra.w * 2.5f * stop * smoothstep(0.35f, 1.0f, edge);
+    return clamp(v, 0.0f, 1.0f);
 }
 
 static inline float3 galleryStandard(float3 encoded, constant GalleryParams &params) {
@@ -106,11 +144,11 @@ fragment float4 galleryFragment(GalleryVertexOut in [[stage_in]],
                                 constant GalleryParams &params [[buffer(0)]]) {
     float2 p = params.crop.xy + in.uv * params.crop.zw;
     float3 encoded = galleryEncoded(luma, chroma, params, p);
-    if (params.extra.y > 0.0f) { // vlevo bez vzhledu, vpravo se vzhledem
+    if (params.extra.y > 0.0f) { // vlevo bez korekce a vzhledu, vpravo s nimi
         if (abs(in.uv.x - params.extra.y) < fwidth(in.uv.x) * 1.5f) { return float4(1.0f); }
         if (in.uv.x < params.extra.y) { return float4(galleryStandard(encoded, params), 1.0f); }
     }
-    return float4(galleryLook(encoded, lut, params), 1.0f);
+    return float4(galleryLook(galleryGrade(encoded, params, in.uv), lut, params), 1.0f);
 }
 
 // MARK: Export
@@ -120,11 +158,19 @@ kernel void galleryRender(texture2d<float> luma [[texture(0)]],
                           texture2d<float> chroma [[texture(1)]],
                           texture3d<float> lut [[texture(2)]],
                           texture2d<float, access::write> out [[texture(3)]],
+                          texture2d<float, access::read> label [[texture(4)]],
                           constant GalleryParams &params [[buffer(0)]],
                           uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-    float2 p = params.crop.xy + (float2(gid) + 0.5f) * params.crop.zw / params.target.xy;
-    out.write(float4(galleryLook(galleryEncoded(luma, chroma, params, p), lut, params), 1.0f), gid);
+    float2 uv = (float2(gid) + 0.5f) / params.target.xy;
+    float3 encoded = galleryEncoded(luma, chroma, params, params.crop.xy + uv * params.crop.zw);
+    float3 color = galleryLook(galleryGrade(encoded, params, uv), lut, params);
+    float2 inside = float2(gid) - params.label.xy;
+    if (params.label.z > 0.0f && all(inside >= 0.0f) && all(inside < params.label.zw)) {
+        float4 text = label.read(uint2(inside)); // barva už je vynásobená krytím
+        color = color * (1.0f - text.a) + text.rgb;
+    }
+    out.write(float4(color, 1.0f), gid);
 }
 
 static inline float galleryPack10(float code) { return clamp(rint(code), 4.0f, 1019.0f) * 64.0f / 65535.0f; }

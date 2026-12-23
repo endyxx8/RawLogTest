@@ -4,6 +4,7 @@ import simd
 /// Barevný vzhled pro zobrazení a export. Klip samotný zůstává v logu.
 struct FilmLook: Identifiable, Equatable {
     enum Group: String, CaseIterable {
+        case own = "Moje"
         case modern = "Moderní filmy"
         case nineties = "80. a 90. léta"
         case classic = "Klasika"
@@ -26,6 +27,8 @@ struct FilmLook: Identifiable, Equatable {
     let richness: [Double], turn: [Double]
     /// Zabarvení stínů a světel: (teplé, zelené).
     let shadows: (Double, Double), lights: (Double, Double)
+    /// Korekce uložená uvnitř vlastního vzhledu, dělá se před ním.
+    var grade = ClipGrade.none
 
     init(_ group: Group, _ name: String, exposure: Double, contrast: Double, toe: Double, shoulder: Double,
          black: Double, white: Double, balance: (Double, Double), density: Double, richness: [Double], turn: [Double],
@@ -48,7 +51,7 @@ struct FilmLook: Identifiable, Equatable {
 
     var id: String { name }
     static func == (a: FilmLook, b: FilmLook) -> Bool { a.name == b.name }
-    static func named(_ name: String) -> FilmLook? { all.first { $0.name == name } }
+    static func named(_ name: String) -> FilmLook? { all.first { $0.name == name } ?? OwnLooks.named(name) }
 
     private static let luma = SIMD3<Double>(0.2126, 0.7152, 0.0722)
     /// Kde na barevném kruhu leží sedm nastavovaných barev, poslední uzavírá kruh.
@@ -125,8 +128,11 @@ struct FilmLook: Identifiable, Equatable {
     /// Tabulka pro GPU, RGBA, červená běží nejrychleji. Vstupem je log klipu.
     /// Pod 65 bodů na stranu už je u sytých barev vidět odchylka od přesného výpočtu.
     /// Při natáčení se počítá na jednom jádře (`parallel: false`), aby nebrala výkon záznamu.
-    func cube(_ profile: LogTarget, size: Int = 65, strength: Double = 1, parallel: Bool = true) -> [Float] {
+    /// `grade` je korekce klipu, počítá se úplně první.
+    func cube(_ profile: LogTarget, size: Int = 65, strength: Double = 1, grade clip: ClipGrade = .none,
+              parallel: Bool = true) -> [Float] {
         let matrix = ColorScience.toRec709(profile)
+        let first = clip.changesColor, second = grade.changesColor
         let axis = (0..<size).map { ColorScience.decodeAppleLog(Double($0) / Double(size - 1)) }
         let layer = size * size * 4
         return [Float](unsafeUninitializedCapacity: layer * size) { buffer, count in
@@ -135,10 +141,12 @@ struct FilmLook: Identifiable, Equatable {
                 var place = out + b * layer
                 for g in axis {
                     for r in axis {
-                        let linear = matrix * SIMD3(r, g, axis[b])
-                        var c = color(linear)
+                        var light = SIMD3<Double>(r, g, axis[b])
+                        if first { light = Self.corrected(light, clip) }
+                        var plain = matrix * light
+                        var c = color(second ? matrix * Self.corrected(light, grade) : plain)
                         if strength < 1 {
-                            let plain = Self.standard(linear)
+                            plain = Self.standard(plain)
                             c = plain + (c - plain) * strength
                         }
                         place.initialize(to: Float(c.x))
@@ -158,9 +166,18 @@ struct FilmLook: Identifiable, Equatable {
         }
     }
 
+    /// Korekce pracuje s logem, tabulka se světlem.
+    private static func corrected(_ light: SIMD3<Double>, _ grade: ClipGrade) -> SIMD3<Double> {
+        var code = SIMD3<Double>()
+        for i in 0..<3 { code[i] = ColorScience.encodeAppleLog(light[i]) }
+        code = grade.apply(code)
+        for i in 0..<3 { code[i] = ColorScience.decodeAppleLog(code[i]) }
+        return code
+    }
+
     /// Stejná tabulka jako soubor .cube pro DaVinci Resolve.
-    func cubeText(_ profile: LogTarget, strength: Double = 1) -> String {
-        let size = 65, values = cube(profile, size: size, strength: strength)
+    func cubeText(_ profile: LogTarget, strength: Double = 1, grade clip: ClipGrade = .none) -> String {
+        let size = 65, values = cube(profile, size: size, strength: strength, grade: clip)
         var text = "TITLE \"RawLog \(Self.plain(name))\"\n# \(profile.rawValue) -> Rec.709\nLUT_3D_SIZE \(size)\n"
         for i in stride(from: 0, to: values.count, by: 4) {
             text += String(format: "%.6f %.6f %.6f\n", values[i], values[i + 1], values[i + 2])

@@ -66,6 +66,7 @@ enum LookGroup: Hashable {
     case film(FilmLook.Group)
 
     /// Každý vzhled je právě v jedné z těchto skupin, oblíbené jsou jen výběr z nich.
+    /// Vlastní vzhledy jsou mezi nimi vždycky, protože se tam nové i vyrábějí.
     static var complete: [LookGroup] { [.basic] + FilmLook.Group.allCases.map { .film($0) } }
 
     var title: String {
@@ -80,6 +81,7 @@ enum LookGroup: Hashable {
         switch self {
         case .favorites: return favorites.compactMap { GalleryLook.titled($0, lut: lut) }
         case .basic: return GalleryLook.available(lut: lut)
+        case .film(.own): return OwnLooks.all.map { .film($0) }
         case .film(let group): return FilmLook.all.filter { $0.group == group }.map { .film($0) }
         }
     }
@@ -135,9 +137,14 @@ struct ClipSource {
     let is420: Bool
     let fps: Double
     let duration: Double
+    /// Kolikrát je obraz stlačený anamorfotem, 1 = běžný objektiv.
+    var squeeze = 1.0
 
-    var uprightWidth: Int { quarterTurns % 2 == 1 ? height : width }
-    var uprightHeight: Int { quarterTurns % 2 == 1 ? width : height }
+    /// Výška po narovnání anamorfotu. Zmenšuje se výška místo zvětšování šířky, aby se nic nedopočítávalo.
+    private var shownHeight: Int { squeeze == 1 ? height : max(Int((Double(height) / squeeze / 2).rounded()) * 2, 2) }
+    /// Rozměr tak, jak klip vidí divák.
+    var uprightWidth: Int { quarterTurns % 2 == 1 ? shownHeight : width }
+    var uprightHeight: Int { quarterTurns % 2 == 1 ? width : shownHeight }
 
     /// Pixely přesně tak, jak jsou v souboru. Bez povolení širokého gamutu by je systém
     /// potichu převedl do Rec. 709, což by u logu znamenalo špatné barvy.
@@ -166,7 +173,18 @@ struct ClipSource {
             url: url, profile: profile(format, name: url.lastPathComponent),
             width: Int(size.width), height: Int(size.height), quarterTurns: turns(transform),
             is420: CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC,
-            fps: rate > 0 ? Double(rate) : 24, duration: max(duration.seconds, 0))
+            fps: rate > 0 ? Double(rate) : 24, duration: max(duration.seconds, 0), squeeze: squeeze(format))
+    }
+
+    /// Tvar pixelu zapsaný v souboru, stejnou značku čte i DaVinci.
+    private static func squeeze(_ format: CMFormatDescription) -> Double {
+        guard let shape = CMFormatDescriptionGetExtension(
+                format, extensionKey: kCMFormatDescriptionExtension_PixelAspectRatio) as? [String: Any],
+              let across = shape[kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing as String] as? NSNumber,
+              let down = shape[kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing as String] as? NSNumber,
+              across.doubleValue > 0, down.doubleValue > 0 else { return 1 }
+        let ratio = across.doubleValue / down.doubleValue
+        return ratio >= 1 && ratio <= 3 ? ratio : 1
     }
 
     static func turns(_ transform: CGAffineTransform) -> Int {

@@ -38,7 +38,7 @@ struct LiveLooks: View {
     }
 
     private var groups: [LookGroup] {
-        let films = FilmLook.Group.allCases.map { LookGroup.film($0) }
+        let films = FilmLook.Group.allCases.filter { $0 != .own || !OwnLooks.all.isEmpty }.map { LookGroup.film($0) }
         return favorites.isEmpty ? films : [.favorites] + films
     }
 

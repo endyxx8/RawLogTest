@@ -12,7 +12,20 @@ private struct GalleryParams {
     var crop = SIMD4<Float>()
     var target = SIMD4<Float>()
     var options = SIMD4<UInt32>()
-    var extra = SIMD4<Float>(1, 0, 0, 0)
+    var extra = SIMD4<Float>(1, 0, 1, 0)
+    var gains = SIMD4<Float>(1, 1, 1, 1)
+    var tone = SIMD4<Float>(0, 0, 1, 0)
+    var low = SIMD4<Float>()
+    var mid = SIMD4<Float>()
+    var high = SIMD4<Float>()
+    var label = SIMD4<Float>()
+}
+
+/// Popisek vypálený do exportu. Levý horní roh je ve výsledných pixelech.
+struct GalleryLabel {
+    let texture: MTLTexture
+    let x: Int
+    let y: Int
 }
 
 /// Převádí uložené snímky na obraz ve zvoleném vzhledu. Nic mezi souborem a výsledkem nepočítá
@@ -25,6 +38,8 @@ final class GalleryRenderer {
     private let display: MTLRenderPipelineState
     private let cache: CVMetalTextureCache
     private var lut: MTLTexture
+    /// Prázdný popisek, shader chce nějaký vždycky.
+    private let blank: MTLTexture
     private var working: MTLTexture?
     private var films: [String: MTLTexture] = [:]
     private let cubeSize: Int
@@ -57,12 +72,16 @@ final class GalleryRenderer {
         let neutral = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1"
         let chosen = try cube ?? CubeLUT(text: neutral)
         self.lut = try Self.makeLUT(size: chosen.size, values: chosen.values, device: device)
+        let d1 = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        d1.usage = .shaderRead
+        guard let blank = device.makeTexture(descriptor: d1) else { throw SimpleError("Málo paměti GPU") }
+        self.blank = blank
     }
 
     /// Nakreslí snímek doprostřed displeje s černými okraji. `crop` je ve vzpřímených pixelech klipu.
     @MainActor
-    func draw(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, strength: Double, split: Double?,
-              crop: CGRect, in view: MTKView) -> Bool {
+    func draw(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, grade: ClipGrade, strength: Double,
+              split: Double?, crop: CGRect, in view: MTKView) -> Bool {
         let screen = view.drawableSize
         guard screen.width >= 1, screen.height >= 1, crop.width >= 1, crop.height >= 1 else { return false }
         var keep: [CVMetalTexture] = []
@@ -76,8 +95,9 @@ final class GalleryRenderer {
         encoder.setViewport(MTLViewport(originX: Double((screen.width - width) / 2),
                                         originY: Double((screen.height - height) / 2),
                                         width: Double(width), height: Double(height), znear: 0, zfar: 1))
-        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
-        p.extra = SIMD4(Float(strength), Float(split ?? 0), 0, 0)
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
+        p.extra.x = Float(strength)
+        p.extra.y = Float(split ?? 0)
         encoder.setRenderPipelineState(display)
         encoder.setFragmentTexture(planes.luma, index: 0)
         encoder.setFragmentTexture(planes.chroma, index: 1)
@@ -93,8 +113,8 @@ final class GalleryRenderer {
     }
 
     /// Vyrobí jeden snímek exportu a počká, až ho GPU dopočítá. Velikost určuje `output`.
-    func export(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, strength: Double, crop: CGRect,
-                into output: CVPixelBuffer) throws {
+    func export(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, grade: ClipGrade, strength: Double,
+                crop: CGRect, label: GalleryLabel?, into output: CVPixelBuffer) throws {
         let width = CVPixelBufferGetWidth(output), height = CVPixelBufferGetHeight(output)
         var keep: [CVMetalTexture] = []
         guard let source = wrapPlanes(image, usage: .shaderRead, keep: &keep),
@@ -105,14 +125,18 @@ final class GalleryRenderer {
         guard let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
             throw SimpleError("Nejde připravit práci pro GPU")
         }
-        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
         p.extra.x = Float(strength)
+        if let label {
+            p.label = SIMD4<Float>(Float(label.x), Float(label.y), Float(label.texture.width), Float(label.texture.height))
+        }
         encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
         encoder.setComputePipelineState(render)
         encoder.setTexture(source.luma, index: 0)
         encoder.setTexture(source.chroma, index: 1)
         encoder.setTexture(table(look, clip), index: 2)
         encoder.setTexture(rgb, index: 3)
+        encoder.setTexture(label?.texture ?? blank, index: 4)
         dispatch(encoder, render, width, height)
 
         encoder.setComputePipelineState(pack)
@@ -128,7 +152,8 @@ final class GalleryRenderer {
     }
 
     /// Malý obrázek do nabídky vzhledů.
-    func thumbnail(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, width: Int, height: Int) -> CGImage? {
+    func thumbnail(_ image: CVPixelBuffer, clip: ClipSource, look: GalleryLook, grade: ClipGrade = .none,
+                   strength: Double = 1, width: Int, height: Int) -> CGImage? {
         let whole = CGSize(width: clip.uprightWidth, height: clip.uprightHeight)
         let scale = min(whole.width / CGFloat(width), whole.height / CGFloat(height))
         let size = CGSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
@@ -144,13 +169,15 @@ final class GalleryRenderer {
               let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
             return nil
         }
-        var p = Self.params(clip: clip, look: look, crop: crop, width: Double(width), height: Double(height))
+        var p = Self.params(clip: clip, look: look, grade: grade, crop: crop, width: Double(width), height: Double(height))
+        p.extra.x = Float(strength)
         encoder.setBytes(&p, length: MemoryLayout<GalleryParams>.stride, index: 0)
         encoder.setComputePipelineState(render)
         encoder.setTexture(planes.luma, index: 0)
         encoder.setTexture(planes.chroma, index: 1)
         encoder.setTexture(table(look, clip), index: 2)
         encoder.setTexture(small, index: 3)
+        encoder.setTexture(blank, index: 4)
         dispatch(encoder, render, width, height)
         encoder.endEncoding()
         buffer.commit()
@@ -180,7 +207,7 @@ final class GalleryRenderer {
         return made
     }
 
-    private static func params(clip: ClipSource, look: GalleryLook, crop: CGRect,
+    private static func params(clip: ClipSource, look: GalleryLook, grade: ClipGrade, crop: CGRect,
                                width: Double, height: Double) -> GalleryParams {
         var p = GalleryParams()
         let rows = ColorScience.toRec709(clip.profile).transpose
@@ -194,6 +221,17 @@ final class GalleryRenderer {
         let kb: Float = look == .log ? 0.0593 : 0.0722
         p.target = SIMD4(Float(width), Float(height), kr, kb)
         p.options = SIMD4(look.code, UInt32(clip.quarterTurns), clip.is420 ? 1 : 0, 0)
+        p.extra.z = Float(clip.squeeze)
+        // Log je originál pro další práci, korekce do něj nepatří.
+        guard look != .log, !grade.isNeutral else { return p }
+        func offset(_ place: SIMD2<Double>) -> SIMD4<Float> { row(ClipGrade.push(place)) }
+        let stops = grade.gains
+        p.gains = SIMD4<Float>(Float(exp2(stops.x)), Float(exp2(stops.y)), Float(exp2(stops.z)), Float(grade.contrast))
+        p.tone = SIMD4<Float>(Float(grade.shadows), Float(grade.highlights), Float(grade.saturation), 1)
+        p.low = offset(grade.low)
+        p.mid = offset(grade.mid)
+        p.high = offset(grade.high)
+        p.extra.w = Float(grade.vignette)
         return p
     }
 
@@ -269,7 +307,8 @@ final class GalleryCanvas: NSObject {
     let clip: ClipSource
     var look = GalleryLook.rec709 { didSet { if look != oldValue { changed = true } } }
     var strength = 1.0 { didSet { if strength != oldValue { changed = true } } }
-    /// Porovnání: kde na obrazu začíná vzhled, vlevo od toho je Rec.709. nil = vzhled všude.
+    var grade = ClipGrade.none { didSet { if grade != oldValue { changed = true } } }
+    /// Porovnání: kde na obrazu začíná vzhled, vlevo od toho je Rec.709 bez korekcí. nil = vzhled všude.
     var split: Double? { didSet { if split != oldValue { changed = true } } }
     /// Výřez ve vzpřímených pixelech klipu, nil = celý obraz.
     var crop: CGRect? { didSet { if crop != oldValue { changed = true } } }
@@ -294,7 +333,8 @@ extension GalleryCanvas: MTKViewDelegate {
         if let fresh = pull?() { image = fresh }
         guard changed, let image else { return }
         let whole = CGRect(x: 0, y: 0, width: clip.uprightWidth, height: clip.uprightHeight)
-        if renderer.draw(image, clip: clip, look: look, strength: strength, split: split, crop: crop ?? whole, in: view) {
+        if renderer.draw(image, clip: clip, look: look, grade: grade, strength: strength, split: split,
+                         crop: crop ?? whole, in: view) {
             changed = false
         }
     }
@@ -303,6 +343,7 @@ extension GalleryCanvas: MTKViewDelegate {
 struct GallerySurface: UIViewRepresentable {
     let canvas: GalleryCanvas
     let look: GalleryLook
+    var grade = ClipGrade.none
     var strength = 1.0
     var split: Double?
     var crop: CGRect?
@@ -319,6 +360,7 @@ struct GallerySurface: UIViewRepresentable {
 
     func updateUIView(_ view: MTKView, context: Context) {
         canvas.look = look
+        canvas.grade = grade
         canvas.strength = strength
         canvas.split = split
         canvas.crop = crop
