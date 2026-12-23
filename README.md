@@ -28,7 +28,7 @@ Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze 
 | Závěrka | Auto nebo úhel 45° až 360° |
 | ISO | Auto nebo ručně. S pevnou závěrkou a ISO na Auto se ISO dorovnává samo |
 | Bílá | Auto, zámek, nebo teplota a odstín. **Šedá karta** nastaví bílou i ISO podle karty v rámečku uprostřed |
-| Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo. Uložíš místa A a B a plynule mezi nimi přeostříš i při záznamu |
+| Ostření | Průběžné, zámek, nebo ručně. Klepnutím do obrazu zaostříš na místo. Až pět značek A–E: klepnutím uložíš místo, dalším na něj plynule přeostříš i při záznamu. Podržením značku přejmenuješ, dáš jí vlastní délku a průběh (plynule, rovnoměrně, rychlý konec) nebo ji vyřadíš ze sekvence. Tlačítko sekvence přeostří na další značku, je i v obraze |
 | Mřížka | Třetiny, zlatý řez, 4 × 4, úhlopříčky. Se zapnutým výřezem se přizpůsobí jemu |
 | Výřez | 2.39:1, 2:1, 1.85:1, 16:9, 1:1, 4:5 a 9:16 s nastavitelným ztmavením okolí |
 | Čistý režim | Schová všechno kromě obrazu, mřížky, výřezu a záznamu. Varování zůstanou vidět |
@@ -36,7 +36,8 @@ Když telefon nestačí na nastavenou snímkovou frekvenci, objeví se v obraze 
 | Zebra | Šrafy na přepalu senzoru, nebo ½ či 1 EV před ním |
 | Zvýraznění ostrosti | Zeleně obarví ostré hrany |
 | Lupa | Třikrát zvětší střed náhledu |
-| Náhled | Rec.709, Log, filmový vzhled, vlastní LUT, nebo běžný obraz kamery. Také false color |
+| Náhled | Rec.709, Log, filmový vzhled, vlastní LUT, nebo běžný obraz kamery. Také false color nebo EV zóny s legendou |
+| Bodové měření | Podrž prst na obraze: ukáže, o kolik EV je místo od střední šedé a kolik zbývá do přepalu |
 | Graf v rohu | Histogram, waveform, RGB parade nebo vektorskop s čárou pleti. Klepnutím přepneš na další |
 | Klapka | Scéna, záběr a pokus. Zapíšou se do názvu souboru a pokus se po každém klipu zvedne sám |
 | Návaznost | Průsvitný poslední nebo první snímek minulého klipu přes obraz |
@@ -47,7 +48,11 @@ Lištu s nastavením zavřeš křížkem, klepnutím do obrazu nebo spuštěním
 
 Mřížka, výřez, návaznost, vzhled ani LUT se do záznamu nezapisují, ten je vždycky v logu. Nahrávat jde i tlačítky hlasitosti.
 
-Barvy ve false color: zelená je střední šedá, růžová světlá pleť, oranžová méně než ½ EV pod přepalem, červená přepal, modrá hluboké stíny, fialová ztracené stíny.
+Barvy ve false color: zelená je střední šedá, růžová světlá pleť, oranžová méně než ½ EV pod přepalem, červená přepal, modrá hluboké stíny, fialová ztracené stíny. EV zóny mají jednu barvu na každou clonu od −6 do +6 okolo střední šedé, šedá je přesně na ní, červená je přepal.
+
+**Nasazený anamorfot** (Nastavení, pod formátem) je pro skutečný anamorfotický nástavec na objektivu: 1,33×, 1,5×, 1,55×, 1,6×, 1,8× nebo 2×. Náhled, výřez, mřížka i návaznost se narovnají, klip zůstane stažený jako ze senzoru a dostane značku poměru pixelu, podle které ho střižna narovná. S filmovou simulací anamorfotu nemá nic společného.
+
+**Data gyroskopu** (Nastavení > Stabilizace) uloží ke každému klipu soubor .gcsv se stejným názvem pro stabilizaci v Gyroflow. Sdílí a maže se spolu s klipem.
 
 ## Klipy
 
@@ -69,7 +74,7 @@ Tlačítko vlevo dole v obrazu přepíná Bez filmu, 8mm, 16mm, 35mm a 70mm. 8mm
 
 Barvy zůstanou v logu. Profil se zapisuje přímo do záznamu a zpátky odstranit nejde, pro úplně čistý log vyber Bez filmu. Formát najdeš i v Nastavení > Obraz.
 
-Na stejném místě je jemné odšumění a vyrovnání tmavých rohů (zatím jen pro objektiv 1×).
+Na stejném místě je jemné odšumění a vyrovnání tmavých rohů. Objektiv 1× má vestavěné měření, každý objektiv jde zkalibrovat v **Kalibraci objektivu**: namíříš na bílou zeď a aplikace změří ztmavení i barevný posun rohů. Kalibrace platí pro objektiv, na kterém vznikla.
 
 ## Zvuk
 
@@ -77,8 +82,7 @@ V Nastavení > Mikrofon vybereš vstup (vestavěný, USB, sluchátka, Bluetooth)
 
 ## Co aplikace neumí
 
-- Korekci tmavších a barevně posunutých okrajů objektivu.
-- Elektronickou stabilizaci.
+- Elektronickou stabilizaci přímo v telefonu. Data pro Gyroflow ano.
 - Víc než 30 fps.
 
 ## Sestavení
