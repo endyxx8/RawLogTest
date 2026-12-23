@@ -215,15 +215,18 @@ struct LensSplit {
 
     /// `depth` je převrácená vzdálenost (víc = blíž), `focus` ostrá rovina ve stejných jednotkách, `far` nekonečno.
     /// `hair` je šířka pásu kolem osoby, ve kterém můžou být vlasy, v podílu výšky.
-    init(depth: Plane, focus: Float, far: Float, side: BlurSide, hair: Float = LensHead.usualHair) {
+    /// `span` je rozdíl blízkosti, který rozmaže přesně o jednotku, nil = tak, aby ji mělo nekonečno.
+    /// `nearest` je největší povolené rozostření popředí ve stejných jednotkách.
+    init(depth: Plane, focus: Float, far: Float, side: BlurSide, hair: Float = LensHead.usualHair, span wanted: Float? = nil,
+         nearest: Float = 4) {
         let w = depth.width, h = depth.height
-        let span = max(focus - far, 1e-3)
+        let span = max(wanted ?? focus - far, 1e-3)
         func share(_ z: Float) -> Float {
-            let r = 1 - (z - far) / span
+            let r = (focus - z) / span
             switch side {
-            case .both: return min(max(r, -4), 1.2)
+            case .both: return min(max(r, -nearest), 1.2)
             case .back: return min(max(r, 0), 1.2)
-            case .front: return min(max(r, -4), 0)
+            case .front: return min(max(r, -nearest), 0)
             }
         }
         func ramp(_ v: Float, _ a: Float, _ b: Float) -> Float { min(max((v - a) / (b - a), 0), 1) }

@@ -14,6 +14,9 @@ struct LensRecipe: Equatable {
     /// Klip natočený načisto potřebuje dodat zrno, i když je objektiv vypnutý.
     var isNeeded: Bool { settings.isNeeded || (texture.film != .off && (!texture.baked || settings.weave)) }
 
+    /// Neostrost pohybem se počítá až u stojícího snímku a v exportu. Bez objektivu a filmu se při přehrávání nic počítat nemusí.
+    var isNeededWhileMoving: Bool { settings.isOn || (texture.film != .off && !texture.baked) }
+
     init() {}
 
     init(_ note: ClipNote) {
@@ -35,6 +38,14 @@ final class LensStage: @unchecked Sendable {
     private let shelf = LensNetShelf()
     private var fast: LensRenderer?
     private var full: LensRenderer?
+    private var view: LensView?
+
+    // Hloubka se při přehrávání počítá vedle a pomaleji, obraz na ni nečeká.
+    private let eyes = DispatchQueue(label: "objektiv.hloubka", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let eyeShelf = LensNetShelf()
+    private var scout: LensRenderer? // jen fronta `eyes`
+    private var looking = false
+    private var epoch = 0
 
     /// `long` je delší strana výsledku, nil = velikost klipu. `fresh` = na předchozí snímek se nenavazuje.
     func run(_ image: CVPixelBuffer, clip: ClipSource, time: Double, recipe: LensRecipe, quality: LensRenderer.Quality,
@@ -50,15 +61,45 @@ final class LensStage: @unchecked Sendable {
                     if self.full == nil { self.full = try LensRenderer(shelf: self.shelf) }
                     renderer = self.full!
                 }
-                if fresh { renderer.reset() }
+                if fresh {
+                    renderer.reset()
+                    self.epoch += 1
+                }
+                if quality == .fast, recipe.settings.depth {
+                    // Po přetočení se počká na správnou hloubku, za běhu se použije poslední hotová.
+                    if fresh || self.view == nil {
+                        self.view = try renderer.look(image, clip: clip, recipe: recipe, time: time, long: long)
+                    } else {
+                        self.lookAside(image, clip: clip, time: time, recipe: recipe, long: long)
+                    }
+                } else if quality == .fast {
+                    self.view = nil
+                }
                 let size = LensRenderer.size(clip, long: long)
                 let output = try LensRenderer.buffer(size.width, size.height, is420: clip.is420)
                 // Stojící snímek nemá na co navázat, pohyb se pozná podle vedlejšího snímku v souboru.
                 let next = fresh && quality == .full && recipe.settings.shutter > 0 ? Self.neighbor(clip, of: time) : nil
-                try renderer.render(image, clip: clip, recipe: recipe, time: time, quality: quality, next: next, into: output)
-                return (output, renderer.readout)
+                try renderer.render(image, clip: clip, recipe: recipe, time: time, quality: quality, next: next, view: self.view, into: output)
+                return (output, quality == .fast ? self.view?.readout ?? renderer.readout : renderer.readout)
             }
             Task { @MainActor in done(result) }
+        }
+    }
+
+    private func lookAside(_ image: CVPixelBuffer, clip: ClipSource, time: Double, recipe: LensRecipe, long: Int?) {
+        guard !looking else { return }
+        looking = true
+        let asked = epoch
+        eyes.async {
+            let made = try? { () throws -> LensView? in
+                let scout = try self.scout ?? LensRenderer(shelf: self.eyeShelf)
+                self.scout = scout
+                return try scout.look(image, clip: clip, recipe: recipe, time: time, long: long)
+            }()
+            self.queue.async {
+                self.looking = false
+                if let made, asked == self.epoch { self.view = made }
+            }
         }
     }
 

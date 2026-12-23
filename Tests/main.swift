@@ -399,6 +399,17 @@ check("objektiv: velký obličej se nevyřezává", LensHead.box([CGRect(x: 0.3,
                                                             wide: true, width: 2016, height: 1512) == nil)
 let onlyBack = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .back)
 check("objektiv: jen pozadí nechá popředí ostré", onlyBack.overlay == nil && (onlyBack.front?.radius.values.allSatisfy { $0 > -0.001 } ?? false))
+// Ostření do dálky bez obličeje: dálka zůstane ostrá, rozmaže se jen to blízko.
+for (name, focus) in [("nekonečno", 0.05), ("dálka", 0.3), ("střed", 2.0), ("blízko", 6.0)] {
+    let near = 6.0, far = 0.0
+    let metres = FocusScale(scale: FocusScale.usual(near: near, far: far), span: FocusScale.span(focus: focus, near: near, far: far))
+    func radius(_ z: Double) -> Double {
+        LensOptics.infinityRadius(focal: 26, aperture: 1.8, distance: metres.unitDistance, format: .fullFrame, width: 1920) * 50 / 26 * (focus - z) / metres.span
+    }
+    let exact = LensOptics.infinityRadius(focal: 26, aperture: 1.8, distance: metres.scale / focus, format: .fullFrame, width: 1920) * 50 / 26
+    print("ostření \(name): nekonečno \(radius(0)) px, přesně \(exact) px, nejbližší \(radius(6)) px")
+    check("objektiv: \(name) sedí s optikou", abs(radius(0) - exact) < max(0.12 * exact, 0.3))
+}
 let flatWall = LensSplit(depth: Plane(260, 196, fill: 1), focus: 1, far: 0.2, side: .both)
 check("objektiv: rovná zeď se nedělí", flatWall.front == nil && flatWall.overlay == nil && abs(flatWall.back[5, 5]) < 0.01)
 let steady = DepthScale.fit((0..<400).map { Float($0) / 100 }, to: (0..<400).map { $0 % 40 == 0 ? 9 : Float($0) / 100 * 1.03 + 0.05 })

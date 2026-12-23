@@ -1018,6 +1018,7 @@ final class CameraEngine: NSObject, ObservableObject {
                 ClipRescue.close(recorder.url)
             }
             if let error = error ?? take.error { lines.append("CHYBA: \(error.localizedDescription)") }
+            if let speed = self.lensPreview.summary { lines.append(speed) }
             lines.append("Teplota telefonu: \(Self.thermalName(ProcessInfo.processInfo.thermalState))")
             let final = lines, summary = text, clipKept = kept, inPhotos = moved
             self.ui {

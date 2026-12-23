@@ -370,6 +370,12 @@ final class GalleryCanvas: NSObject {
         }
         guard !busy else { return }
         let moving = isMoving?() ?? false, now = CACurrentMediaTime()
+        if moving, !recipe.isNeededWhileMoving {
+            lensed = nil
+            stale = false
+            exact = false
+            return
+        }
         let precise: Bool
         if stale {
             precise = false

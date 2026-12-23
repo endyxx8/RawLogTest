@@ -54,6 +54,16 @@ struct LensReadout: Equatable {
     var faces: [CGRect] = []
 }
 
+/// Co je v záběru jak daleko a jak moc se to má rozostřit. Počítá se pomaleji než obraz, několik snímků ho může sdílet.
+struct LensView {
+    let id = UUID()
+    let split: LensSplit
+    /// Jednotka rozostření v podílu šířky obrazu.
+    let unit: Float
+    let zoom: Double
+    let readout: LensReadout
+}
+
 /// Sousední snímek klipu, podle kterého se pozná pohyb.
 struct LensNeighbor {
     let image: CVPixelBuffer
@@ -99,8 +109,16 @@ final class LensRenderer {
     static var motionNotes: [String] = []
     #endif
     private var lastFar: Float?
+    private var lastNear: Float?
+    /// Měřítko pochází z obličeje nebo od člověka, ne z obvyklého odhadu.
+    private var scaleIsKnown = false
+    /// Která hloubka už na GPU je, ať se nenahrává s každým snímkem.
+    private var uploaded: [String: UUID] = [:]
+    private var current: UUID?
     private var lastScale: Double?
     private var lastPeak: Float?
+    private var batch: MTLCommandBuffer?
+    private var lastFaces: (list: [CGRect], age: Int)?
     private var hasAlpha: Set<String> = []
     private var lastHead: SIMD4<Float>?
     private var lastHair: Float?
@@ -135,8 +153,11 @@ final class LensRenderer {
         lastGray = nil
         puller = FocusPuller()
         lastFar = nil
+        lastNear = nil
+        scaleIsKnown = false
         lastScale = nil
         lastPeak = nil
+        lastFaces = nil
         lastHead = nil
         lastHair = nil
         lastMotion = nil
@@ -179,7 +200,7 @@ final class LensRenderer {
     /// Velikost výsledku určuje `output`, otočení a formát má stejné jako vstup.
     /// `next` je snímek vedle, zpřesní neostrost pohybem u věcí, které se zakrývají.
     func render(_ image: CVPixelBuffer, clip: ClipSource, recipe: LensRecipe, time: Double, quality: Quality,
-                next: LensNeighbor? = nil, into output: CVPixelBuffer) throws {
+                next: LensNeighbor? = nil, view: LensView? = nil, into output: CVPixelBuffer) throws {
         var keep: [CVMetalTexture] = []
         guard let sourceLuma = wrap(image, 0, .r16Unorm, .shaderRead, &keep),
               let sourceChroma = wrap(image, 1, .rg16Unorm, .shaderRead, &keep),
@@ -189,42 +210,82 @@ final class LensRenderer {
         }
         let origin = Origin(width: sourceLuma.width, height: sourceLuma.height, turns: clip.quarterTurns, profile: clip.profile,
                             is420: clip.is420, squeeze: clip.squeeze)
-        if let last = lastTime, time < last - 0.001 || time > last + 0.5 { reset() }
-        let share = ShutterMath.missing(angle: recipe.settings.shutter, exposure: recipe.exposure, fps: clip.fps)
+        if let last = lastTime, time < last - 0.001 || time > last + 1.5 { reset() }
+        let share = quality == .fast ? 0 : ShutterMath.missing(angle: recipe.settings.shutter, exposure: recipe.exposure, fps: clip.fps)
         let motion = share > 0.02 ? try self.motion(sourceLuma, origin: origin, time: time, fps: clip.fps, quality: quality, next: next) : nil
-        var made = try develop([sourceLuma, sourceChroma], "lensLoad", origin, width: luma.width, height: luma.height,
-                               settings: recipe.settings, equivalent: recipe.equivalent, texture: recipe.texture, time: time,
-                               quality: quality, motion: motion, share: Float(share),
-                               weave: recipe.settings.weave ? FilmWeave.at(time: time, fps: clip.fps, amount: recipe.texture.film.look.weave) : .zero)
-        try run { encoder in
-            try self.step(encoder, "lensPack", [made.log, luma, chroma], chroma.width, chroma.height, &made.params)
+        func draw() throws {
+            var made = try develop([sourceLuma, sourceChroma], "lensLoad", origin, width: luma.width, height: luma.height,
+                                   settings: recipe.settings, equivalent: recipe.equivalent, texture: recipe.texture, time: time,
+                                   quality: quality, motion: motion, share: Float(share),
+                                   weave: recipe.settings.weave ? FilmWeave.at(time: time, fps: clip.fps, amount: recipe.texture.film.look.weave) : .zero,
+                                   sight: quality == .fast ? .given(view) : .measure)
+            try run { encoder in
+                try self.step(encoder, "lensPack", [made.log, luma, chroma], chroma.width, chroma.height, &made.params)
+            }
         }
+        if quality == .fast { try together(draw) } else { try draw() }
         withExtendedLifetime(keep) {}
     }
 
-    /// Přibližný obraz objektivu do živého náhledu, v logu a ve stejném otočení jako vstup.
-    func renderLive(_ image: MTLTexture, profile: LogTarget, turns: Int, settings: LensSettings, equivalent: Double,
-                    film: FilmTexture, time: Double) throws -> MTLTexture {
-        let scale = min(1, 1152 / Double(max(image.width, image.height)))
-        let w = max(Int(Double(image.width) * scale / 4) * 4, 4), h = max(Int(Double(image.height) * scale / 4) * 4, 4)
-        var made = try develop([image], "lensLoadLog", Origin(width: image.width, height: image.height, turns: turns, profile: profile),
-                               width: w, height: h, settings: settings, equivalent: equivalent,
-                               texture: LensTexture(film: film, baked: false), time: time, quality: .fast)
-        // Předchozí obraz se ještě může kreslit na displej, proto se střídají tři.
-        liveTurn = (liveTurn + 1) % 3
-        let out = try make("live\(liveTurn)", w, h, .rgba16Unorm)
-        try run { encoder in try self.step(encoder, "lensTurnBack", [made.log, out], w, h, &made.params) }
-        return out
+    /// Jen hloubka, ostření a vrstvy pro snímek klipu.
+    func look(_ image: CVPixelBuffer, clip: ClipSource, recipe: LensRecipe, time: Double, long: Int?) throws -> LensView? {
+        guard recipe.settings.depth else { return nil }
+        var keep: [CVMetalTexture] = []
+        guard let luma = wrap(image, 0, .r16Unorm, .shaderRead, &keep), let chroma = wrap(image, 1, .rg16Unorm, .shaderRead, &keep) else {
+            throw SimpleError("GPU nemůže číst snímky klipu")
+        }
+        let origin = Origin(width: luma.width, height: luma.height, turns: clip.quarterTurns, profile: clip.profile,
+                            is420: clip.is420, squeeze: clip.squeeze)
+        let size = Self.size(clip, long: long)
+        let made = try open([luma, chroma], "lensLoad", origin, width: size.width, height: size.height, settings: recipe.settings,
+                            equivalent: recipe.equivalent, time: time, quality: .fast, measure: true)
+        withExtendedLifetime(keep) {}
+        return made.view
     }
 
-    /// `width` a `height` je velikost výsledku v uloženém otočení. Vrací vzpřímený log.
-    private func develop(_ sources: [MTLTexture], _ loader: String, _ origin: Origin, width: Int, height: Int,
-                         settings: LensSettings, equivalent: Double, texture: LensTexture, time: Double,
-                         quality: Quality, motion: MTLTexture? = nil, share: Float = 0,
-                         weave: SIMD3<Double> = .zero) throws -> (log: MTLTexture, params: LensParams) {
+    private static func liveSize(_ image: MTLTexture, long: Int) -> (width: Int, height: Int) {
+        let scale = min(1, Double(long) / Double(max(image.width, image.height)))
+        return (max(Int(Double(image.width) * scale / 4) * 4, 4), max(Int(Double(image.height) * scale / 4) * 4, 4))
+    }
+
+    /// Totéž pro živý náhled.
+    func lookLive(_ image: MTLTexture, profile: LogTarget, turns: Int, settings: LensSettings, equivalent: Double,
+                  time: Double) throws -> LensView? {
+        guard settings.depth else { return nil }
+        let size = Self.liveSize(image, long: 1152)
+        return try open([image], "lensLoadLog", Origin(width: image.width, height: image.height, turns: turns, profile: profile),
+                        width: size.width, height: size.height, settings: settings, equivalent: equivalent, time: time,
+                        quality: .fast, measure: true).view
+    }
+
+    /// Přibližný obraz objektivu do živého náhledu, v logu a ve stejném otočení jako vstup. Hloubku dostane hotovou, pracuje jen GPU.
+    func renderLive(_ image: MTLTexture, profile: LogTarget, turns: Int, settings: LensSettings, equivalent: Double,
+                    film: FilmTexture, time: Double, view: LensView?, long: Int) throws -> MTLTexture {
+        let size = Self.liveSize(image, long: long), w = size.width, h = size.height
+        return try together {
+            var made = try develop([image], "lensLoadLog", Origin(width: image.width, height: image.height, turns: turns, profile: profile),
+                                   width: w, height: h, settings: settings, equivalent: equivalent,
+                                   texture: LensTexture(film: film, baked: false), time: time, quality: .fast, sight: .given(view))
+            // Předchozí obraz se ještě může kreslit na displej, proto se střídají tři.
+            liveTurn = (liveTurn + 1) % 3
+            let out = try make("live\(liveTurn)", w, h, .rgba16Unorm)
+            try run { encoder in try self.step(encoder, "lensTurnBack", [made.log, out], w, h, &made.params) }
+            return out
+        }
+    }
+
+    private enum Sight {
+        case measure
+        case given(LensView?)
+    }
+
+    /// Obraz v lineárním světle, jeho poloviční kopie a s `measure` i hloubka rozdělená na vrstvy.
+    private func open(_ sources: [MTLTexture], _ loader: String, _ origin: Origin, width: Int, height: Int, settings: LensSettings,
+                      equivalent: Double, time: Double, quality: Quality,
+                      measure: Bool) throws -> (sharp: MTLTexture, half: MTLTexture, view: LensView?, params: LensParams) {
         // Skok v čase nebo střih: nic z minulého snímku neplatí.
-        if let last = lastTime, time < last - 0.001 || time > last + 0.5 { reset() }
-        defer { lastTime = time }
+        if let last = lastTime, time < last - 0.001 || time > last + 1.5 { reset() }
+        lastTime = time
         let turned = origin.turns % 2 == 1
         let w = turned ? height : width, h = turned ? width : height
         let hw = max(w / 2, 1), hh = max(h / 2, 1)
@@ -234,13 +295,14 @@ final class LensRenderer {
         p.layout = SIMD4(UInt32(origin.turns), origin.is420 ? 1 : 0, 0, 0)
         p.stored = SIMD4(Float(origin.width), Float(origin.height), 1, 0)
 
-        // 1. Obraz v lineárním světle a poloviční kopie pro sítě
         let sharp = try make("sharp", w, h, .rgba16Float)
         let half = try make("half", hw, hh, .rgba16Float, mips: true)
-        let depthNet = settings.depth ? try net(wide: w >= h, matte: false, fine: quality == .full) : nil
+        let depthNet = measure ? try net(wide: w >= h, matte: false, fine: quality == .full) : nil
         // Obraz 16:9 se do sítě roztáhne. S doplněným okrajem by popředí odhadla moc daleko.
         let depthFrame = depthNet.map { SIMD4(Float($0.width), Float($0.height), Float($0.width), Float($0.height)) }
         var gamut = Self.gamut(origin.profile)
+        func brightest() -> Float { Float(ColorScience.decodeAppleLog(Double(peakBuffer.contents().load(as: UInt32.self)) / 65535)) }
+        let before = batch == nil ? nil : brightest()
         memset(peakBuffer.contents(), 0, 16)
         try run { encoder in
             try self.step(encoder, loader, sources + [sharp], w, h, &p)
@@ -257,14 +319,12 @@ final class LensRenderer {
                 try self.step(encoder, "lensNetInput", [half], depthNet.width, depthNet.height, &p)
             }
         }
-        let found = Float(ColorScience.decodeAppleLog(Double(peakBuffer.contents().load(as: UInt32.self)) / 65535))
+        let found = before ?? brightest()
         let peak = lastPeak.map { $0 * 0.8 + found * 0.2 } ?? found
         lastPeak = peak
         p.light = SIMD4(peak, settings.depth ? Float(settings.fringe) : 0, min(max(0.3 * peak, 1.2), 4), 5)
 
-        // 2. Hloubka, ostření a vrstvy
-        var split: LensSplit?
-        var zoom = 1.0
+        var view: LensView?
         if let depthNet {
             let depth = try measureDepth(depthNet, shape: Double(w) / Double(h), quality: quality)
             let focus = self.focus(depth.plane, faces: depth.faces, settings: settings, equivalent: equivalent, time: time)
@@ -272,14 +332,45 @@ final class LensRenderer {
             let wanted = LensHead.hair(faces, near: readout.place, shape: Double(w) / Double(h))
             let hair = lastHair.map { $0 * 0.9 + wanted * 0.1 } ?? wanted
             lastHair = hair
-            split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side, hair: hair)
             let focal = LensOptics.focal(equivalent: equivalent, format: settings.format)
-            let radius = LensOptics.infinityRadius(focal: focal, aperture: settings.aperture, distance: focus.distance,
-                                                   format: settings.format, width: Double(hw)) * settings.strength(equivalent: equivalent)
-            p.blur = SIMD4(Float(min(radius, 0.045 * Double(hw))), quality == .full ? 13 : 5, Float(settings.blades), 1)
+            let radius = LensOptics.infinityRadius(focal: focal, aperture: settings.aperture, distance: focus.scale.unitDistance,
+                                                   format: settings.format, width: 1) * settings.strength(equivalent: equivalent)
+            let unit = min(max(radius, 1e-5), 0.045)
+            let split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side, hair: hair,
+                                  span: Float(focus.scale.span), nearest: Float(min(4, max(0.09 / unit, 1))))
+            let zoom = settings.breathing ? min(LensOptics.breathing(focal: focal, distance: focus.distance), 1.12) : 1
+            view = LensView(split: split, unit: Float(unit), zoom: zoom, readout: readout)
+        }
+        return (sharp, half, view, p)
+    }
+
+    /// `width` a `height` je velikost výsledku v uloženém otočení. Vrací vzpřímený log.
+    private func develop(_ sources: [MTLTexture], _ loader: String, _ origin: Origin, width: Int, height: Int,
+                         settings: LensSettings, equivalent: Double, texture: LensTexture, time: Double,
+                         quality: Quality, motion: MTLTexture? = nil, share: Float = 0,
+                         weave: SIMD3<Double> = .zero, sight: Sight) throws -> (log: MTLTexture, params: LensParams) {
+        // 1. Obraz v lineárním světle, hloubka, ostření a vrstvy
+        var measures = false
+        if case .measure = sight { measures = settings.depth }
+        let opened = try open(sources, loader, origin, width: width, height: height, settings: settings, equivalent: equivalent,
+                              time: time, quality: quality, measure: measures)
+        let sharp = opened.sharp, half = opened.half
+        var p = opened.params, view = opened.view
+        if case .given(let ready) = sight, settings.depth {
+            view = ready
+            hasAlpha = [] // bez pohybu mezi snímky by se výřez při ustálení rozmazal
+        }
+        current = view?.id
+        let w = sharp.width, h = sharp.height, hw = half.width, hh = half.height
+        let turned = origin.turns % 2 == 1
+        var gamut = Self.gamut(origin.profile)
+
+        // 2. Optika
+        let split = view?.split, zoom = view?.zoom ?? 1
+        if let view {
+            p.blur = SIMD4(view.unit * Float(hw), quality == .full ? 13 : 5, Float(settings.blades), 1)
             p.shape.z = Float(settings.catEye)
             p.shape.w = Float(settings.ring)
-            if settings.breathing { zoom = min(LensOptics.breathing(focal: focal, distance: focus.distance), 1.12) }
         }
         if settings.anamorphic {
             // Pro stejně široký záběr má anamorfot delší ohnisko a větší clonu. Vodorovně rozostřuje jako kulatý objektiv,
@@ -395,7 +486,14 @@ final class LensRenderer {
         let raw = try net.run()
         var plane = PlaneMath.resized(Plane(net.width, net.height, raw.map { max(Float($0), 0) }), width, height)
         let gray = LensEye.gray(net["image"], netWidth: net.width, netHeight: net.height, width: width, height: height)
-        let faces = gray.map { LensEye.faces($0) } ?? []
+        let faces: [CGRect]
+        if quality == .fast, let last = lastFaces, last.age < 2 { // obličej se mezi dvěma měřeními daleko nedostane
+            faces = last.list
+            lastFaces = (last.list, last.age + 1)
+        } else {
+            faces = gray.map { LensEye.faces($0) } ?? []
+            lastFaces = (faces, 0)
+        }
 
         var flow: (x: [Float], y: [Float])?
         if let old = lastDepth, old.width == width, old.height == height {
@@ -422,10 +520,11 @@ final class LensRenderer {
             let floor = max(plane.quantile(0.5), 0.05)
             for i in 0..<plane.values.count {
                 let value = max(plane.values[i] * a + b, 0), old = moved.values[i]
-                guard flow != nil else { plane.values[i] = value; continue }
+                // Rychlý výpočet pohyb nezná, ustálí proto jen místa, která se skoro nezměnila.
+                guard flow != nil || quality == .fast else { plane.values[i] = value; continue }
                 let change = abs(value - old) / max(old, floor)
                 let t = min(max((change - 0.06) / 0.10, 0), 1)
-                plane.values[i] = value + (old - value) * 0.7 * (1 - t * t * (3 - 2 * t))
+                plane.values[i] = value + (old - value) * (flow == nil ? 0.5 : 0.7) * (1 - t * t * (3 - 2 * t))
             }
         }
         lastDepth = plane
@@ -445,10 +544,12 @@ final class LensRenderer {
     }
 
     private func focus(_ depth: Plane, faces: [CGRect], settings: LensSettings, equivalent: Double,
-                       time: Double) -> (value: Float, far: Float, distance: Double) {
-        let nowFar = depth.quantile(0.005)
+                       time: Double) -> (value: Float, far: Float, distance: Double, scale: FocusScale) {
+        let nowFar = depth.quantile(0.005), nowNear = depth.quantile(0.98)
         let far = lastFar.map { $0 * 0.85 + nowFar * 0.15 } ?? nowFar
+        let near = max(lastNear.map { $0 * 0.85 + nowNear * 0.15 } ?? nowNear, far + 1e-3)
         lastFar = far
+        lastNear = near
 
         func target(_ key: FocusKey) -> (value: Float, place: CGPoint, face: CGRect?) {
             let place = CGPoint(x: key.x, y: key.y)
@@ -470,21 +571,26 @@ final class LensRenderer {
             value = puller.follow(to.value, time: time, sure: to.face != nil)
         }
 
-        // Síť zná jen poměry. Skutečné měřítko dá velikost obličeje, nebo vzdálenost zadaná ručně.
-        var scale = lastScale
-        let share = Double(max((plan.share < 1 ? to.value : value) - far, 0.02))
+        // Síť zná jen poměry. Skutečné měřítko dá velikost obličeje nebo vzdálenost zadaná ručně, jinak obvyklý záběr.
+        let least = 0.004 * Double(near - far)
+        let share = max(Double((plan.share < 1 ? to.value : value) - far), least)
+        var scale = lastScale ?? FocusScale.usual(near: Double(near), far: Double(far))
         if let distance = settings.distance {
             scale = share * distance
+            scaleIsKnown = true
         } else if let face = to.face ?? faces.max(by: { $0.width < $1.width }) {
-            let at = Double(max(depth.median(x: face.midX, y: face.midY, radius: 3) - far, 0.02))
+            let at = max(Double(depth.median(x: face.midX, y: face.midY, radius: 3) - far), least)
             let now = at * LensOptics.distance(faceWidth: face.width, equivalent: equivalent)
-            scale = lastScale.map { $0 * 0.9 + now * 0.1 } ?? now
+            scale = scaleIsKnown ? scale * 0.9 + now * 0.1 : now
+            scaleIsKnown = true
+        } else if !scaleIsKnown {
+            scale = scale * 0.9 + FocusScale.usual(near: Double(near), far: Double(far)) * 0.1
         }
-        let used = scale ?? share * 2
-        lastScale = used
-        let distance = min(max(used / Double(max(value - far, 0.02)), 0.2), 60)
+        lastScale = scale
+        let span = FocusScale.span(focus: Double(value), near: Double(near), far: Double(far))
+        let distance = min(max(scale / max(Double(value - far), least), 0.2), 60)
         readout = LensReadout(place: to.place, face: to.face != nil, distance: distance, faces: faces)
-        return (value, far, distance)
+        return (value, far, distance, FocusScale(scale: scale, span: span))
     }
 
     // MARK: Hloubka ostrosti
@@ -688,7 +794,13 @@ final class LensRenderer {
 
     private func blur(_ name: String, image: MTLTexture, radius: MTLTexture, plane: Plane,
                       params p: inout LensParams) throws -> MTLTexture {
-        let reach = try upload(name + "Reach", Self.reach(plane, infinity: p.blur.x, width: image.width))
+        let ready = textures[name + "Reach"]
+        let reach: MTLTexture
+        if let ready, let current, uploaded[name + "Reach"] == current {
+            reach = ready
+        } else {
+            reach = try upload(name + "Reach", Self.reach(plane, infinity: p.blur.x, width: image.width))
+        }
         let out = try make(name + "Blur", image.width, image.height, .rgba16Float)
         try run { encoder in
             try self.step(encoder, "lensBlur", [image, radius, reach, out], out.width, out.height, &p)
@@ -859,7 +971,10 @@ final class LensRenderer {
     }
 
     private func upload(_ name: String, _ plane: Plane) throws -> MTLTexture {
+        let known = textures[name]
         let texture = try make(name, plane.width, plane.height, .r16Float, shared: true)
+        if let current, uploaded[name] == current, known === texture { return texture }
+        uploaded[name] = current
         let half = plane.values.map { Float16($0) }
         texture.replace(region: MTLRegionMake2D(0, 0, plane.width, plane.height), mipmapLevel: 0, withBytes: half,
                         bytesPerRow: plane.width * 2)
@@ -888,7 +1003,7 @@ final class LensRenderer {
     /// Jedna dávka práce pro GPU, po ní zmenšeniny a kopie. Čeká na konec, výsledky hned potřebuje procesor.
     private func run(_ work: (MTLComputeCommandEncoder) throws -> Void, mips: () -> [MTLTexture] = { [] },
                      copy: () -> [(MTLTexture, MTLTexture)] = { [] }) throws {
-        guard let buffer = commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
+        guard let buffer = batch ?? commands.makeCommandBuffer(), let encoder = buffer.makeComputeCommandEncoder() else {
             throw SimpleError("Nejde připravit práci pro GPU")
         }
         do {
@@ -908,9 +1023,23 @@ final class LensRenderer {
             }
             blit.endEncoding()
         }
+        guard batch == nil else { return }
         buffer.commit()
         buffer.waitUntilCompleted()
         if let error = buffer.error { throw error }
+    }
+
+    /// Celý snímek najednou. Procesor čeká jen jednou na konci místo po každém kroku.
+    private func together<T>(_ work: () throws -> T) throws -> T {
+        // První snímek potřebuje nejjasnější bod hned, další si ho vezmou z předchozího.
+        guard lastPeak != nil, batch == nil, let buffer = commands.makeCommandBuffer() else { return try work() }
+        batch = buffer
+        defer { batch = nil }
+        let made = try work()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        if let error = buffer.error { throw error }
+        return made
     }
 
     private func wrap(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat, _ usage: MTLTextureUsage,

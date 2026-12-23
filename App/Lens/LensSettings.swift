@@ -263,6 +263,27 @@ enum LensOptics {
     }
 }
 
+/// Kde leží ostrá rovina a jak rychle od ní rozostření roste. Blízkost ze sítě je jen poměrná, metry se musejí odhadnout.
+struct FocusScale: Equatable {
+    /// Blízkost ostré roviny proti nekonečnu krát tohle číslo dá metry: vzdálenost = scale / blízkost.
+    var scale: Double
+    /// Rozdíl blízkosti, na který se vztahuje jednotka rozostření.
+    var span: Double
+
+    /// Bez obličeje i bez ruční vzdálenosti: nejbližší věci v záběru bývají zhruba na metr daleko.
+    static let nearestMetres = 1.2
+
+    static func usual(near: Double, far: Double) -> Double { max(near - far, 1e-3) * nearestMetres }
+
+    /// Při ostření do dálky by se jednotka podle nekonečna blížila nule a rozmazalo by se všechno. Bere se proto i popředí.
+    static func span(focus: Double, near: Double, far: Double) -> Double {
+        max(focus - far, (near - focus) / 3, 0.02 * (near - far), 1e-3)
+    }
+
+    /// Vzdálenost, pro kterou má nekonečno právě jednotkové rozostření.
+    var unitDistance: Double { scale / span }
+}
+
 /// Ostřič u kamery. Sleduje plynule a nepřeskočí na každého, kdo projde před tím, na co se ostří.
 struct FocusPuller {
     /// Jak dlouho vydrží, než uvěří, že se má ostřit jinam.
