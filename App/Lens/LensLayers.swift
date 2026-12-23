@@ -356,8 +356,8 @@ enum DepthScale {
 
 /// Kde kolem obličeje hledat vlasy v druhém, podrobnějším průchodu.
 enum LensHead {
-    /// Pás pro vlasy, když obličej není vidět.
-    static let usualHair: Float = 0.13
+    /// Pás kolem hran, když obličej není vidět. Se širším se stromy a domy proti nebi rozplývaly do mlhy.
+    static let usualHair: Float = 0.05
 
     /// Pás pro vlasy podle velikosti obličeje: asi půl jeho šířky. U vzdálené osoby pak nebere zbytečně pozadí.
     static func hair(_ faces: [CGRect], near place: CGPoint, shape: Double) -> Float {
