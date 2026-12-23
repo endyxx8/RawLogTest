@@ -38,6 +38,11 @@ struct SettingsView: View {
                     Picker("Film", selection: $engine.settings.film) {
                         ForEach(FilmTexture.allCases) { Text($0.rawValue).tag($0) }
                     }
+                    Toggle("Úsporný master", isOn: $engine.settings.grainLater)
+                    if engine.settings.grainLater {
+                        Text("Natočí se čistý obraz a zrno se dopočítá až v galerii při přehrávání a exportu. S HEVC na 200 Mb/s je soubor asi pětkrát menší než ProRes HQ, protože většinu místa jinak zabere zrno. Do DaVinci pak pošli export z galerie (Log), originál je bez zrna.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Toggle("Jemné odšumění", isOn: $engine.settings.denoise)
                     Toggle("Vyrovnat tmavé rohy", isOn: $engine.settings.fixCorners)
                     Button { calibrating = true } label: {

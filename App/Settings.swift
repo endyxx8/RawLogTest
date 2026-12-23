@@ -243,8 +243,16 @@ struct CameraSettings: Codable, Equatable {
         get { lensChoice ?? .off }
         set { lensChoice = newValue }
     }
-    /// Co se z filmu zapíše rovnou do záznamu. S objektivem nic, zrno musí přijít až na rozostřený obraz.
-    var recordedFilm: FilmTexture { lens.isOn ? .off : film }
+    /// Úsporný master: natočí se čistý obraz a zrno dopočítá až galerie. Zrno totiž zabere většinu místa v souboru.
+    private var grainLaterChoice: Bool?
+    var grainLater: Bool {
+        get { grainLaterChoice ?? false }
+        set { grainLaterChoice = newValue }
+    }
+    /// Zrno se nezapisuje do záznamu. S objektivem nikdy, musí přijít až na rozostřený obraz.
+    var recordsClean: Bool { lens.isOn || grainLater }
+    /// Co se z filmu zapíše rovnou do záznamu.
+    var recordedFilm: FilmTexture { recordsClean ? .off : film }
 
     /// Filmový vzhled náhledu. Do záznamu nejde, ten zůstává v logu.
     var look: String {

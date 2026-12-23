@@ -1185,11 +1185,9 @@ final class CameraEngine: NSObject, ObservableObject {
         var note = s.slate.on ? s.slate.note : ClipNote()
         if s.monitor == .film { note.look = s.look }
         note.camera = take.facts
-        if s.lens.isOn {
-            // Záznam je čistý, galerie rozostření, odlesky i zrno dopočítá podle poznámky.
-            note.lens = s.lens
-            note.film = s.film.rawValue
-        }
+        // Záznam je čistý, galerie rozostření, odlesky i zrno dopočítá podle poznámky.
+        if s.lens.isOn { note.lens = s.lens }
+        if s.recordsClean { note.film = s.film.rawValue }
         let name = recorder.url.lastPathComponent, final = note
         ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }
         writing.async { self.audioTarget = recorder }

@@ -2,6 +2,12 @@ name: Sestavit IPA
 on:
   push:
   workflow_dispatch:
+    inputs:
+      cast:
+        description: Co se má zkoušet
+        type: choice
+        default: vse
+        options: [vse, objektiv]
 
 permissions:
   contents: read
@@ -9,6 +15,7 @@ permissions:
 jobs:
   # Sestavení pro telefon a zkouška v simulátoru na sobě nezávisí, běží proto vedle sebe.
   ipa:
+    if: inputs.cast != 'objektiv'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -52,7 +59,8 @@ jobs:
 
   # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
   simulator:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: ${{ !failure() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    # Zkouška samotného objektivu nepotřebuje IPA.
     needs: ipa
     runs-on: macos-26
     timeout-minutes: 40
@@ -70,7 +78,7 @@ jobs:
           mkdir -p App/Lens/Modely
           unzip -q /tmp/modely.zip -d App/Lens/Modely
       - name: Sestavení a zkouška
-        run: bash Tests/simulator.sh
+        run: bash Tests/${{ inputs.cast == 'objektiv' && 'objektiv.sh' || 'simulator.sh' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

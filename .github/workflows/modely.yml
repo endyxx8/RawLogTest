@@ -2,6 +2,7 @@ name: Modely
 on:
   workflow_dispatch:
   push:
+    branches: [modely]
     paths: [Tools/modely.py, .github/workflows/modely.yml]
 
 permissions:

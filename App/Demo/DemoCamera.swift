@@ -203,6 +203,7 @@ enum DemoScript {
             s.gyro = true // data gyroskopu musí pád přežít s klipem
         default: break
         }
+        DemoLens.prepare(name, &s)
         engine.settings = s
         DemoShots.prepare(name, engine: engine)
         let landscape = !name.contains("portrait")
@@ -217,6 +218,7 @@ enum DemoScript {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { engine.startRecording() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { kill(getpid(), SIGKILL) }
         }
+        if name == "objektiv" { Task.detached { await DemoLens.run() } }
         if name == "export" { Task.detached { await exportSamples() } }
     }
 

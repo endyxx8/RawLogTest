@@ -1,0 +1,90 @@
+#if targetEnvironment(simulator)
+import Foundation
+
+/// Zkouška napodobeného objektivu na vyrenderované scéně, u které známe přesný výsledek skutečné optiky.
+enum DemoLens {
+    private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    /// Scéna: ohnisko 50 mm na kinofilmu, ostří na osobu ve vzdálenosti 2 m.
+    static var scene: LensSettings {
+        var lens = LensSettings()
+        lens.depth = true
+        lens.aperture = 1.4
+        lens.distance = 2
+        lens.blades = 0
+        lens.catEye = 0
+        lens.fringe = 0
+        lens.breathing = false
+        lens.keys = [FocusKey(x: 0.5, y: 0.39, face: false)]
+        return lens
+    }
+
+    static func prepare(_ name: String, _ settings: inout CameraSettings) {
+        if name.hasSuffix("lens") {
+            settings.guide = false
+            settings.grid = false
+            settings.film = .mm35
+            settings.lens = scene
+            settings.lens.distance = nil
+            settings.lens.anamorphic = name.contains("ana")
+        }
+        guard name.hasSuffix("lensplayer") else { return }
+        let clips = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        for clip in clips where clip.pathExtension == "mov" {
+            var note = ClipNote()
+            note.lens = scene
+            note.lens?.anamorphic = name.contains("ana")
+            note.film = FilmTexture.mm35.rawValue
+            ClipNotes.shared[clip.lastPathComponent] = note
+        }
+    }
+
+    static func run() async {
+        let files = FileManager.default, folder = documents.appendingPathComponent("vysledky")
+        try? files.removeItem(at: folder)
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        var lines: [String] = []
+        let clips = ((try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "mov" }.sorted { $0.path < $1.path }
+        func job(_ name: String, seconds: Double, film: FilmTexture = .off, _ change: (inout LensSettings) -> Void) async {
+            guard let clip = clips.first else { return lines.append("CHYBA: chybí klip") }
+            var recipe = LensRecipe(), options = ExportOptions(look: .log)
+            recipe.settings = scene
+            recipe.equivalent = 50
+            recipe.texture = LensTexture(film: film, baked: false)
+            change(&recipe.settings)
+            options.lens = recipe
+            options.codec = .hevc
+            options.range = 0...seconds
+            do {
+                let start = Date(), made = try await VideoExporter.export(clip, options: options)
+                try files.moveItem(at: made, to: folder.appendingPathComponent(name + ".mov"))
+                lines.append(String(format: "%@ za %.1f s", name, Date().timeIntervalSince(start)))
+            } catch {
+                lines.append("\(name): CHYBA: \(error.localizedDescription)")
+            }
+        }
+        await job("hloubka", seconds: 0.2) { _ in }
+        await job("pozadi", seconds: 0.04) { $0.side = .back }
+        await job("anamorfot_hloubka", seconds: 0.04) {
+            $0.anamorphic = true
+            $0.kind = .clean
+            $0.streak = 0
+            $0.ghosts = 0
+            $0.veil = 0
+            $0.bend = 0
+        }
+        for kind in AnamorphicKind.allCases {
+            await job("anamorfot_\(kind.rawValue)", seconds: 0.04) {
+                $0.depth = false
+                $0.anamorphic = true
+                $0.kind = kind
+            }
+        }
+        await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
+        await job("film", seconds: 0.04, film: .mm35) { $0.depth = false }
+        lines.append("KONEC ZKOUŠKY")
+        try? lines.joined(separator: "\n").write(to: documents.appendingPathComponent("objektiv.txt"), atomically: true, encoding: .utf8)
+    }
+}
+#endif
