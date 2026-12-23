@@ -1,6 +1,7 @@
 """Převede volně použitelné modely do formátu Core ML. Běží v cloudu na Linuxu, výsledek je v GitHub Release „modely“.
 Hloubka: Depth Anything V2 Small (Apache-2.0). Vlasy a jemné hrany: ViTMatte Small (Apache-2.0 / MIT)."""
 import sys, numpy as np, torch, coremltools as ct
+import coremltools.optimize.coreml as cto
 from transformers import AutoModelForDepthEstimation, VitMatteForImageMatting
 
 torch.set_grad_enabled(False)
@@ -64,15 +65,21 @@ def convert(name, module, shapes, output):
     model = ct.convert(traced, inputs=[ct.TensorType(name=n, shape=s, dtype=np.float16) for n, s in shapes.items()],
                        outputs=[ct.TensorType(name=output, dtype=np.float16)],
                        minimum_deployment_target=ct.target.iOS17, compute_precision=ct.precision.FLOAT16)
+    # Osmibitové váhy zmenší aplikaci na polovinu, výstup se změní nepatrně.
+    model = cto.linear_quantize_weights(model, cto.OptimizationConfig(
+        global_config=cto.OpLinearQuantizerConfig(mode="linear_symmetric", weight_threshold=2048)))
     model.save(name + ".mlpackage")
     print(name, "hotovo")
 
 
 if __name__ == "__main__":
-    # Na šířku i na výšku, aby se obraz nemusel deformovat. 4:3 je Open Gate, 16:9 se doplní okrajem.
+    # Na šířku i na výšku. 4:3 je Open Gate, obraz 16:9 se do sítě na hloubku roztáhne: doplněný okraj ji mate.
+    # Malá velikost je pro přehrávání, velká pro stojící snímek a export.
     depth = Depth()
     convert("HloubkaSirka", depth, {"image": (1, 3, 392, 518)}, "depth")
     convert("HloubkaVyska", depth, {"image": (1, 3, 518, 392)}, "depth")
+    convert("HloubkaSirkaJemna", depth, {"image": (1, 3, 532, 700)}, "depth")
+    convert("HloubkaVyskaJemna", depth, {"image": (1, 3, 700, 532)}, "depth")
     matte = Matte()
     convert("VlasySirka", matte, {"image": (1, 3, 768, 1024), "trimap": (1, 1, 768, 1024)}, "alpha")
     convert("VlasyVyska", matte, {"image": (1, 3, 1024, 768), "trimap": (1, 1, 1024, 768)}, "alpha")

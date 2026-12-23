@@ -88,6 +88,38 @@ Barvy zůstanou v logu. Profil se zapisuje přímo do záznamu a zpátky odstran
 
 Na stejném místě je jemné odšumění a vyrovnání tmavých rohů. Objektiv 1× má vestavěné měření, každý objektiv jde zkalibrovat v **Kalibraci objektivu**: namíříš na bílou zeď a aplikace změří ztmavení i barevný posun rohů. Kalibrace platí pro objektiv, na kterém vznikla.
 
+## Objektiv
+
+Napodobí velký filmový objektiv: malou hloubku ostrosti a anamorfot. Klip se přitom natočí čistý a ostrý, všechno se dopočítá až v galerii a dá se kdykoli změnit nebo vypnout. Zrno a záře filmu přijdou až na hotový obraz po rozostření, takže leží stejně na ostrém i rozmazaném.
+
+Zapneš ho tlačítkem **Objektiv** v kameře, nebo dodatečně u kteréhokoli klipu v přehrávači.
+
+**Hloubka ostrosti** odhadne vzdálenost každého místa v obraze a rozostří ho podle vzorce skutečné čočky:
+
+- Clona f/1,2 až f/8, velikost políčka Super 35, full frame nebo 65 mm.
+- Rozostření jako od objektivu 35, 50, 85 nebo 135 mm, i když telefon točí na široko. **Podle záběru** nechá přesně to, co by na velké kameře udělalo ohnisko, kterým se točilo.
+- Rozostřit jde všechno mimo rovinu ostrosti, jen pozadí, nebo jen popředí.
+- Klepnutím do obrazu zaostříš. Obličej se pak sleduje. Podržením přidáš přeostření od daného místa v klipu.
+- V podrobnostech je počet lamel clony, kočičí oko na krajích, okraj kotoučků, barevný lem, dýchání a ručně zadaná vzdálenost.
+
+**Anamorfot** má tři charaktery (Čistý, Modrý, Vintage): vodorovné pruhy a odlesky od silných světel, oválné rozostření, prohnutí a měkčí kraje. Pruhy vycházejí z výpočtu odrazů mezi čočkami.
+
+Při přehrávání je obraz přibližný, po zastavení se během chvíle dopočítá přesně. Export počítá každý snímek v plné kvalitě, je proto pomalý. Nejvíc práce mají jemné vlasy proti členitému pozadí a sklo, tam se může výřez splést.
+
+Do DaVinci Resolve pošli export z galerie se vzhledem **Log**. Originál klipu je bez rozostření a bez zrna.
+
+## Úsporný master
+
+V Nastavení > Obraz. Zrno zabírá v souboru většinu místa, tenhle režim proto natočí čistý obraz a zrno dopočítá až galerie. S HEVC na 200 Mb/s je soubor asi pětkrát menší než ProRes HQ. Do DaVinci Resolve patří stejně jako u objektivu export z galerie.
+
+## Barvy, střih a denní práce
+
+V přehrávači jsou pod obrazem čtyři nástroje: **Vzhled**, **Barvy** (expozice, teplota, kontrast, barevná kolečka, vinětace), **Objektiv** a **Střih** (začátek a konec). Nastavení si klip pamatuje, soubor se nemění. Tlačítkem s obrázkem uložíš zobrazený snímek do Fotek.
+
+Vzhled **Z obrázků** se vyrobí z fotek nebo snímků, které vybereš. Nejlíp funguje s 10 až 20 obrázky ze stejného filmu.
+
+Export umí HEVC i ProRes 422 HQ a na přání vypálí název klipu a časový kód. **Denní práce** (nabídka nahoře v galerii) vyexportují víc klipů najednou.
+
 ## Zvuk
 
 V Nastavení > Mikrofon vybereš vstup (vestavěný, USB, sluchátka, Bluetooth) a citlivost, pokud ji mikrofon dovolí měnit. Během záznamu se vstup nemění. Když zvuk narazí na strop, ukazatel zčervená.
@@ -96,6 +128,7 @@ V Nastavení > Mikrofon vybereš vstup (vestavěný, USB, sluchátka, Bluetooth)
 
 - Elektronickou stabilizaci přímo v telefonu. Data pro Gyroflow ano.
 - Víc než 30 fps.
+- Zapsat rozostření nebo anamorfot přímo při natáčení. Počítají se až v galerii, náhled před záznamem je jen přibližný.
 
 ## Sestavení
 

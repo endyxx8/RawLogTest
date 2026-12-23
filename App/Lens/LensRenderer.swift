@@ -88,6 +88,7 @@ final class LensRenderer {
     private var lastScale: Double?
     private var lastPeak: Float?
     private var hasAlpha: Set<String> = []
+    private var lastHead: SIMD4<Float>?
     private var liveTurn = 0
 
     init(shelf: LensNetShelf = LensNetShelf()) throws {
@@ -120,6 +121,7 @@ final class LensRenderer {
         lastFar = nil
         lastScale = nil
         lastPeak = nil
+        lastHead = nil
         hasAlpha = []
     }
 
@@ -210,8 +212,9 @@ final class LensRenderer {
         // 1. Obraz v lineárním světle a poloviční kopie pro sítě
         let sharp = try make("sharp", w, h, .rgba16Float)
         let half = try make("half", hw, hh, .rgba16Float, mips: true)
-        let depthNet = settings.depth ? try net(wide: w >= h, matte: false) : nil
-        let depthFrame = depthNet.map { Self.frame($0, w, h) }
+        let depthNet = settings.depth ? try net(wide: w >= h, matte: false, fine: quality == .full) : nil
+        // Obraz 16:9 se do sítě roztáhne. S doplněným okrajem by popředí odhadla moc daleko.
+        let depthFrame = depthNet.map { SIMD4(Float($0.width), Float($0.height), Float($0.width), Float($0.height)) }
         var gamut = Self.gamut(origin.profile)
         memset(peakBuffer.contents(), 0, 16)
         try run { encoder in
@@ -220,10 +223,12 @@ final class LensRenderer {
             try self.step(encoder, "lensHalf", [sharp, half], hw, hh, &p)
         } mips: { [half] }
         if let depthNet, var frame = depthFrame {
+            var whole = SIMD4<Float>(0, 0, 1, 1)
             try run { encoder in
                 encoder.setBuffer(depthNet["image"], offset: 0, index: 1)
                 encoder.setBytes(&frame, length: 16, index: 2)
                 encoder.setBytes(&gamut, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+                encoder.setBytes(&whole, length: 16, index: 4)
                 try self.step(encoder, "lensNetInput", [half], depthNet.width, depthNet.height, &p)
             }
         }
@@ -235,13 +240,13 @@ final class LensRenderer {
         // 2. Hloubka, ostření a vrstvy
         var split: LensSplit?
         var zoom = 1.0
-        if let depthNet, let frame = depthFrame {
-            let depth = try measureDepth(depthNet, frame: frame, quality: quality)
+        if let depthNet {
+            let depth = try measureDepth(depthNet, shape: Double(w) / Double(h), quality: quality)
             let focus = self.focus(depth.plane, faces: depth.faces, settings: settings, equivalent: equivalent, time: time)
             split = LensSplit(depth: depth.plane, focus: focus.value, far: focus.far, side: settings.side)
             let focal = LensOptics.focal(equivalent: equivalent, format: settings.format)
             let radius = LensOptics.infinityRadius(focal: focal, aperture: settings.aperture, distance: focus.distance,
-                                                   format: settings.format, width: Double(hw)) * settings.boost
+                                                   format: settings.format, width: Double(hw)) * settings.strength(equivalent: equivalent)
             p.blur = SIMD4(Float(min(radius, 0.045 * Double(hw))), quality == .full ? 13 : 5, Float(settings.blades), 1)
             p.shape.z = Float(settings.catEye)
             p.shape.w = Float(settings.ring)
@@ -278,11 +283,13 @@ final class LensRenderer {
 
     // MARK: Hloubka a ostření
 
-    private func measureDepth(_ net: LensNet, frame: SIMD4<Float>, quality: Quality) throws -> (plane: Plane, faces: [CGRect]) {
-        let width = Int(frame.z), height = Int(frame.w)
+    private func measureDepth(_ net: LensNet, shape: Double, quality: Quality) throws -> (plane: Plane, faces: [CGRect]) {
+        // Mapa dostane zpátky poměr stran záběru, aby okolí hran bylo ve všech směrech stejně široké.
+        let wide = Double(net.width) / Double(net.height) <= shape
+        let width = wide ? net.width : Int((Double(net.height) * shape).rounded())
+        let height = wide ? Int((Double(net.width) / shape).rounded()) : net.height
         let raw = try net.run()
-        var plane = Plane(width, height)
-        for y in 0..<height { for x in 0..<width { plane[x, y] = max(Float(raw[y * net.width + x]), 0) } }
+        var plane = PlaneMath.resized(Plane(net.width, net.height, raw.map { max(Float($0), 0) }), width, height)
         let gray = LensEye.gray(net["image"], netWidth: net.width, netHeight: net.height, width: width, height: height)
         let faces = gray.map { LensEye.faces($0) } ?? []
 
@@ -427,34 +434,38 @@ final class LensRenderer {
                      gamut: inout simd_float4x4, quality: Quality) throws -> Cut {
         let trimap = try upload(name + "Trimap", layer.trimap), away = try upload(name + "Away", layer.away)
         let wide = image.width >= image.height
-        var aw = image.width / 2, ah = image.height / 2
-        var frame = SIMD4<Float>()
-        var matte: MTLBuffer?
+        let aw: Int, ah: Int
+        var frame = SIMD4<Float>(), box = SIMD4<Float>(0, 0, 1, 1)
+        var net: LensNet?, matte: MTLBuffer?
         if quality == .full {
-            let net = try self.net(wide: wide, matte: true)
-            frame = Self.frame(net, image.width, image.height)
-            aw = Int(frame.z)
-            ah = Int(frame.w)
+            let made = try self.net(wide: wide, matte: true)
+            frame = Self.frame(made, image.width, image.height)
+            // Krytí má dvojnásobnou velikost sítě, aby se do něj vešel i detail hlavy z druhého průchodu.
+            aw = Int(frame.z) * 2
+            ah = Int(frame.w) * 2
+            net = made
             var gamutCopy = gamut
             try run { encoder in
                 encoder.setBytes(&frame, length: 16, index: 2)
                 encoder.setBytes(&gamutCopy, length: MemoryLayout<simd_float4x4>.stride, index: 3)
-                encoder.setBuffer(net["image"], offset: 0, index: 1)
-                try self.step(encoder, "lensNetInput", [image], net.width, net.height, &p)
-                encoder.setBuffer(net["trimap"], offset: 0, index: 1)
-                try self.step(encoder, "lensNetTrimap", [trimap], net.width, net.height, &p)
+                encoder.setBytes(&box, length: 16, index: 4)
+                encoder.setBuffer(made["image"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetInput", [image], made.width, made.height, &p)
+                encoder.setBuffer(made["trimap"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetTrimap", [trimap], made.width, made.height, &p)
             }
-            let values = try net.run()
-            matte = device.makeBuffer(bytes: values, length: values.count * 2, options: .storageModeShared)
-            guard matte != nil else { throw SimpleError("Málo paměti GPU") }
+            matte = try matteBuffer(made)
+        } else {
+            aw = image.width / 2
+            ah = image.height / 2
         }
         let raw = try make(name + "Raw", aw, ah, .r16Float, mips: true)
         let before = try make(name + "Before", aw, ah, .r16Float)
         let alpha = try make(name + "Alpha", aw, ah, .r16Float, mips: true)
         let guideRaw = try make(name + "GuideRaw", aw, ah, .rg16Float), guide = try make(name + "Guide", aw, ah, .rg16Float)
         let steadied = hasAlpha.contains(name)
-        var steady: Float = steadied ? 0.6 : 0
-        var reach: Int32 = quality == .full ? 2 : 5
+        var amount = SIMD2<Float>(steadied ? 0.6 : 0, 1)
+        var reach: Int32 = quality == .full ? 3 : 5
         let flow = steadied ? textures["flow"] ?? blank : blank
         try run { encoder in
             if let matte {
@@ -465,9 +476,37 @@ final class LensRenderer {
                 try self.step(encoder, "lensAlphaFast", [trimap, away, raw], aw, ah, &p)
             }
         } mips: { [raw] }
+        var found = raw
+        // Rozmazané popředí vlasy neukáže, druhý průchod je jen pro osobu.
+        if let net, name == "front" {
+            var part = SIMD4(Float(net.width), Float(net.height), Float(net.width), Float(net.height))
+            if let head = headBox(wide: wide, width: image.width, height: image.height) { box = head } else { part = frame }
+            var gamutCopy = gamut
+            try run { encoder in
+                encoder.setBytes(&part, length: 16, index: 2)
+                encoder.setBytes(&gamutCopy, length: MemoryLayout<simd_float4x4>.stride, index: 3)
+                encoder.setBytes(&box, length: 16, index: 4)
+                encoder.setBuffer(net["image"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetInput", [image], net.width, net.height, &p)
+                encoder.setBuffer(net["trimap"], offset: 0, index: 1)
+                try self.step(encoder, "lensNetTrimapFine", [trimap, raw], net.width, net.height, &p)
+            }
+            let second = try matteBuffer(net)
+            let merged = try make(name + "Merged", aw, ah, .r16Float, mips: true)
+            try run { encoder in
+                encoder.setBuffer(second, offset: 0, index: 1)
+                encoder.setBytes(&part, length: 16, index: 2)
+                encoder.setBuffer(net["trimap"], offset: 0, index: 3)
+                encoder.setBytes(&box, length: 16, index: 4)
+                try self.step(encoder, "lensAlphaMerge", [raw, merged], aw, ah, &p)
+            } mips: { [merged] }
+            found = merged
+            amount.y = 0.3 // stopy pozadí odstranil už druhý průchod
+        }
+        let source = found
         try run { encoder in
-            encoder.setBytes(&steady, length: 4, index: 1)
-            try self.step(encoder, "lensAlphaClean", [raw, away, before, flow, alpha], aw, ah, &p)
+            encoder.setBytes(&amount, length: 8, index: 1)
+            try self.step(encoder, "lensAlphaClean", [source, away, before, flow, alpha], aw, ah, &p)
         } mips: { [alpha] } copy: { [(alpha, before)] }
         hasAlpha.insert(name)
         try run { encoder in
@@ -485,10 +524,37 @@ final class LensRenderer {
         return Cut(alpha: alpha, guide: guide, color: color, front: front, back: back)
     }
 
+    private func matteBuffer(_ net: LensNet) throws -> MTLBuffer {
+        let values = try net.run()
+        guard let buffer = device.makeBuffer(bytes: values, length: values.count * 2, options: .storageModeShared) else {
+            throw SimpleError("Málo paměti GPU")
+        }
+        return buffer
+    }
+
+    /// Okolí hlavy, na kterou se ostří, ve stejném poměru stran jako síť. nil = obličej není vidět nebo je přes celý obraz.
+    private func headBox(wide: Bool, width: Int, height: Int) -> SIMD4<Float>? {
+        var faces = readout.faces
+        #if targetEnvironment(simulator)
+        if let known = DemoLens.face { faces = [known] }
+        #endif
+        guard let box = LensHead.box(faces, near: readout.place, wide: wide, width: width, height: height) else {
+            lastHead = nil
+            return nil
+        }
+        // Výřez se drží na místě, dokud v něm hlava pohodlně je. Jinak by se vlasy třepaly s každým cuknutím.
+        if let last = lastHead, abs(last.x + last.z / 2 - box.x - box.z / 2) < 0.08 * box.z,
+           abs(last.y + last.w / 2 - box.y - box.w / 2) < 0.08 * box.w, abs(last.z / box.z - 1) < 0.12 { return last }
+        lastHead = box
+        return box
+    }
+
     /// Odhad barvy pozadí pod vlasy a za osobou, od nejmenšího obrázku po velikost krytí.
     private func paint(_ name: String, image: MTLTexture, alpha: MTLTexture, params p: inout LensParams,
                        rounds: Int) throws -> MTLTexture {
-        var sizes = [(alpha.width, alpha.height)]
+        // Barvy jsou hladké, stačí jim poloviční velikost přesného krytí.
+        let part = alpha.width > image.width / 2 ? 2 : 1
+        var sizes = [(alpha.width / part, alpha.height / part)]
         while let last = sizes.last, min(last.0, last.1) > 4 { sizes.append(((last.0 + 1) / 2, (last.1 + 1) / 2)) }
         var result = blank
         try run { encoder in
@@ -645,10 +711,10 @@ final class LensRenderer {
 
     // MARK: Pomocné
 
-    private func net(wide: Bool, matte: Bool) throws -> LensNet {
-        let name = (matte ? "Vlasy" : "Hloubka") + (wide ? "Sirka" : "Vyska")
+    private func net(wide: Bool, matte: Bool, fine: Bool = false) throws -> LensNet {
+        let name = (matte ? "Vlasy" : "Hloubka") + (wide ? "Sirka" : "Vyska") + (fine ? "Jemna" : "")
         if let ready = shelf.nets[name] { return ready }
-        let long = matte ? 1024 : 518, short = matte ? 768 : 392
+        let long = matte ? 1024 : fine ? 700 : 518, short = matte ? 768 : fine ? 532 : 392
         let made = try LensNet(name, width: wide ? long : short, height: wide ? short : long,
                                inputs: matte ? ["image": 3, "trimap": 1] : ["image": 3],
                                output: matte ? "alpha" : "depth", device: device)

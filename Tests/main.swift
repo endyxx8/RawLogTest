@@ -385,6 +385,13 @@ if let layer = onePerson.front {
 let withLeaf = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .both)
 check("objektiv: list před osobou se oddělí", withLeaf.overlay.map { $0.trimap[107, 130] == 0.5 || $0.trimap[107, 130] == 1 } ?? false)
 check("objektiv: list je rozmazaný dopředu", withLeaf.overlay.map { $0.radius[107, 130] < -1 } ?? false)
+let headBox = LensHead.box([CGRect(x: 0.02, y: 0.3, width: 0.1, height: 0.13), CGRect(x: 0.7, y: 0.3, width: 0.1, height: 0.13)],
+                           near: CGPoint(x: 0.1, y: 0.4), wide: true, width: 2016, height: 1512)
+check("objektiv: výřez hlavy drží poměr stran a zůstane v obraze", headBox.map {
+    $0.x == 0 && $0.y > 0 && $0.x + $0.z <= 1 && $0.y + $0.w <= 1 && abs($0.z * 2016 / ($0.w * 1512) - 4.0 / 3) < 0.001
+} ?? false)
+check("objektiv: velký obličej se nevyřezává", LensHead.box([CGRect(x: 0.3, y: 0.3, width: 0.3, height: 0.4)], near: .zero,
+                                                            wide: true, width: 2016, height: 1512) == nil)
 let onlyBack = LensSplit(depth: lensScene(leaf: true), focus: 3, far: 0.5, side: .back)
 check("objektiv: jen pozadí nechá popředí ostré", onlyBack.overlay == nil && (onlyBack.front?.radius.values.allSatisfy { $0 > -0.001 } ?? false))
 let flatWall = LensSplit(depth: Plane(260, 196, fill: 1), focus: 1, far: 0.2, side: .both)
@@ -395,6 +402,10 @@ check("objektiv: měřítko hloubky bez odlehlých bodů", abs(steady.a - 1.03) 
 // Optika: f/1,4 a 50 mm na 2 m při kinofilmu, poloměr nekonečna 0,4579 mm z políčka 36 mm
 let infinity = LensOptics.infinityRadius(focal: 50, aperture: 1.4, distance: 2, format: .fullFrame, width: 3600)
 check("optika: rozostření nekonečna", close(infinity, 45.79, 0.02))
+var likeLens = LensSettings()
+check("optika: rozostření jako 50 mm", close(likeLens.strength(equivalent: 25), 2, 1e-9) && close(likeLens.strength(equivalent: 120), 1, 1e-9))
+likeLens.likeFocal = 0
+check("optika: rozostření podle záběru", close(likeLens.strength(equivalent: 24), 1, 1e-9))
 check("optika: obličej 16 cm na 2 m", close(LensOptics.distance(faceWidth: 0.16 * 24 / 36 / 2, equivalent: 24), 2, 1e-9))
 let streakShape = LensFlare.streakProfile(width: 300)
 check("anamorfot: pruh světlo nepřidá", close(Double(streakShape[0] + 2 * streakShape.dropFirst().reduce(0, +)), 1, 1e-4)

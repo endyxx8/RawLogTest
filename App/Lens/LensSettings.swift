@@ -82,6 +82,10 @@ struct LensSettings: Equatable, Hashable {
     var aperture = 1.8
     var format = LensFormat.fullFrame
     var side = BlurSide.both
+    static let lenses = [0.0, 35, 50, 85, 135]
+    /// Rozostření jako od delšího objektivu v mm při stejně velké osobě v záběru, 0 = podle ohniska, kterým se točilo.
+    /// Telefon točí na široko, a tam ani velká kamera moc nerozmaže.
+    var likeFocal = 50.0
     /// Kolikrát víc než skutečná optika, 1 = přesně podle fyziky.
     var boost = 1.0
     /// Vzdálenost ostré roviny v metrech, nil = odhad podle velikosti obličeje.
@@ -111,6 +115,10 @@ struct LensSettings: Equatable, Hashable {
 
     var isOn: Bool { depth || anamorphic }
 
+    /// Kolikrát se zvětší rozostření proti ohnisku záběru. Osoba je pro delší objektiv dál přesně tolikrát, kolikrát
+    /// je delší, takže rozostření dálky roste s ohniskem přímo.
+    func strength(equivalent: Double) -> Double { boost * max(likeFocal / max(equivalent, 1), 1) }
+
     /// Klíče seřazené podle času, vždycky aspoň jeden.
     var focus: [FocusKey] { keys.isEmpty ? [FocusKey()] : keys.sorted { $0.time < $1.time } }
 
@@ -136,7 +144,7 @@ struct LensSettings: Equatable, Hashable {
 
 extension LensSettings: Codable {
     private enum Key: String, CodingKey {
-        case depth, aperture, format, side, boost, distance, keys, blades, catEye, ring, fringe, breathing
+        case depth, aperture, format, side, likeFocal, boost, distance, keys, blades, catEye, ring, fringe, breathing
         case anamorphic, kind, squeeze, streak, ghosts, veil, bend
     }
 
@@ -149,6 +157,7 @@ extension LensSettings: Codable {
         aperture = read(.aperture, base.aperture)
         format = read(.format, base.format)
         side = read(.side, base.side)
+        likeFocal = read(.likeFocal, base.likeFocal)
         boost = read(.boost, base.boost)
         distance = try? box.decode(Double.self, forKey: .distance)
         keys = read(.keys, base.keys)
@@ -172,6 +181,7 @@ extension LensSettings: Codable {
         try box.encode(aperture, forKey: .aperture)
         try box.encode(format, forKey: .format)
         try box.encode(side, forKey: .side)
+        try box.encode(likeFocal, forKey: .likeFocal)
         try box.encode(boost, forKey: .boost)
         try box.encodeIfPresent(distance, forKey: .distance)
         try box.encode(keys, forKey: .keys)

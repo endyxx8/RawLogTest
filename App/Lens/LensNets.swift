@@ -77,7 +77,7 @@ final class LensNet {
 
 /// Malý šedý obrázek pro hledání obličejů a pohybu.
 enum LensEye {
-    /// Z prvních tří kanálů vstupu sítě udělá šedý obraz. Bere jen část, kde je opravdu záběr.
+    /// Z prvních tří kanálů vstupu sítě udělá šedý obraz ve správném poměru stran.
     static func gray(_ buffer: MTLBuffer, netWidth: Int, netHeight: Int, width: Int, height: Int) -> CVPixelBuffer? {
         var made: CVPixelBuffer?
         let options = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
@@ -90,8 +90,9 @@ enum LensEye {
         let p = buffer.contents().assumingMemoryBound(to: Float16.self)
         for y in 0..<height {
             let line = (base + y * row).assumingMemoryBound(to: UInt8.self)
+            let from = min((2 * y + 1) * netHeight / (2 * height), netHeight - 1)
             for x in 0..<width {
-                let i = y * netWidth + x
+                let i = from * netWidth + min((2 * x + 1) * netWidth / (2 * width), netWidth - 1)
                 let v = 0.2126 * Float(p[i]) + 0.7152 * Float(p[i + area]) + 0.0722 * Float(p[i + 2 * area])
                 line[x] = UInt8(min(max(v, 0), 1) * 255)
             }

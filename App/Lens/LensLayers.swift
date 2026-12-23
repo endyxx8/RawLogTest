@@ -348,3 +348,19 @@ enum DepthScale {
         return (Float(a), Float(b))
     }
 }
+
+/// Kde kolem obličeje hledat vlasy v druhém, podrobnějším průchodu.
+enum LensHead {
+    /// `faces` a `place` jsou v podílech obrazu. Výsledek x, y, šířka, výška taky, v pixelech má poměr stran 4 : 3 nebo 3 : 4.
+    static func box(_ faces: [CGRect], near place: CGPoint, wide: Bool, width: Int, height: Int) -> SIMD4<Float>? {
+        func gap(_ r: CGRect) -> CGFloat { hypot(r.midX - place.x, r.midY - place.y) }
+        guard let face = faces.min(by: { gap($0) < gap($1) }), face.width > 0.01 else { return nil }
+        let w = Double(width), h = Double(height), size = Double(face.width) * w
+        // Dlouhé vlasy sahají do stran asi na šířku obličeje.
+        let across = size * (wide ? 4.2 : 3.4), down = across * (wide ? 0.75 : 4.0 / 3)
+        guard across < 0.85 * w, down < 0.85 * h else { return nil }
+        let x = min(max(Double(face.midX) * w - across / 2, 0), w - across)
+        let y = min(max((Double(face.midY) - 0.1 * Double(face.height)) * h - down / 2, 0), h - down)
+        return SIMD4(Float(x / w), Float(y / h), Float(across / w), Float(down / h))
+    }
+}

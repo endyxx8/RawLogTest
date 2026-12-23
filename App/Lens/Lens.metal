@@ -142,11 +142,12 @@ kernel void lensNetInput(texture2d<float> image [[texture(0)]],
                          device half *out [[buffer(1)]],
                          constant float4 &frame [[buffer(2)]],
                          constant float4x4 &gamut [[buffer(3)]],
+                         constant float4 &box [[buffer(4)]], // výřez obrazu, x, y, šířka a výška v podílech
                          uint2 gid [[thread_position_in_grid]]) {
     uint w = uint(frame.x), h = uint(frame.y);
     if (outside(gid, w, h)) { return; }
-    float2 uv = min((float2(gid) + 0.5f) / frame.zw, 1.0f);
-    float detail = max(log2(float(image.get_width()) / frame.z), 0.0f);
+    float2 uv = box.xy + box.zw * min((float2(gid) + 0.5f) / frame.zw, 1.0f);
+    float detail = max(log2(float(image.get_width()) * box.z / frame.z), 0.0f);
     float3 c = (gamut * float4(image.sample(lensSmooth, uv, level(detail)).xyz, 0.0f)).xyz;
     // Bez ořezu podle nejsvětlejšího kanálu by se barevná světla změnila v bílé skvrny.
     float3 x = max(c, 0.0f) * 1.2f;
@@ -169,6 +170,15 @@ kernel void lensNetTrimap(texture2d<float> trimap [[texture(0)]],
     out[gid.y * w + gid.x] = v > 0.97f ? 1.0h : v < 0.03f ? 0.0h : 0.5h;
 }
 
+// Plynulé čtení z výstupu sítě, `at` je v jejích bodech.
+static inline float lensMatte(device const half *matte, uint2 net, float2 at) {
+    float2 p = clamp(at - 0.5f, float2(0.0f), float2(net) - 1.001f), t = fract(p);
+    uint i = uint(p.y) * net.x + uint(p.x);
+    float top = mix(float(matte[i]), float(matte[i + 1u]), t.x);
+    float bottom = mix(float(matte[i + net.x]), float(matte[i + net.x + 1u]), t.x);
+    return clamp(mix(top, bottom, t.y), 0.0f, 1.0f);
+}
+
 // Surové krytí ze sítě. Kde byl odhad jistý, platí odhad.
 kernel void lensAlphaRaw(device const half *matte [[buffer(1)]],
                          constant float4 &frame [[buffer(2)]],
@@ -176,8 +186,63 @@ kernel void lensAlphaRaw(device const half *matte [[buffer(1)]],
                          texture2d<float, access::write> out [[texture(1)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (outside(gid, out.get_width(), out.get_height())) { return; }
-    float v = trimap.sample(lensSmooth, (float2(gid) + 0.5f) / frame.zw, level(0.0f)).x;
-    float a = v > 0.97f ? 1.0f : v < 0.03f ? 0.0f : clamp(float(matte[gid.y * uint(frame.x) + gid.x]), 0.0f, 1.0f);
+    float2 uv = (float2(gid) + 0.5f) / float2(out.get_width(), out.get_height());
+    float v = trimap.sample(lensSmooth, uv, level(0.0f)).x;
+    float a = v > 0.97f ? 1.0f : v < 0.03f ? 0.0f : lensMatte(matte, uint2(frame.xy), uv * frame.zw);
+    out.write(float4(a), gid);
+}
+
+// Zpřesněný odhad pro druhý průchod: nejisté zůstane jen to, co první průchod opravdu našel jako vlasy nebo hranu.
+kernel void lensNetTrimapFine(texture2d<float> trimap [[texture(0)]],
+                              texture2d<float> alpha [[texture(1)]],
+                              device half *out [[buffer(1)]],
+                              constant float4 &frame [[buffer(2)]],
+                              constant float4 &box [[buffer(4)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+    uint w = uint(frame.x), h = uint(frame.y);
+    if (outside(gid, w, h)) { return; }
+    float2 uv = box.xy + box.zw * min((float2(gid) + 0.5f) / frame.zw, 1.0f);
+    float v = trimap.sample(lensSmooth, uv, level(0.0f)).x;
+    float result = v > 0.97f ? 1.0f : 0.0f;
+    if (v >= 0.03f && v <= 0.97f) {
+        float2 size = float2(alpha.get_width(), alpha.get_height());
+        float reach = 0.0037f * max(size.x, size.y) / 3.0f, low = 1.0f, high = 0.0f;
+        bool open = false;
+        for (int y = -3; y <= 3; y++) {
+            for (int x = -3; x <= 3; x++) {
+                if (x * x + y * y > 10) { continue; }
+                float a = alpha.sample(lensSmooth, uv + float2(x, y) * reach / size, level(1.0f)).x;
+                open = open || (a > 0.08f && a < 0.97f);
+                low = min(low, a);
+                high = max(high, a);
+            }
+        }
+        result = open || high - low > 0.5f ? 0.5f : step(0.5f, high);
+    }
+    out[gid.y * w + gid.x] = half(result);
+}
+
+// Spojí oba průchody. Výřez kolem hlavy na okrajích plynule přejde do výsledku z celého obrazu.
+kernel void lensAlphaMerge(device const half *matte [[buffer(1)]],
+                           constant float4 &frame [[buffer(2)]],
+                           device const half *sure [[buffer(3)]],
+                           constant float4 &box [[buffer(4)]],
+                           texture2d<float, access::read> whole [[texture(0)]],
+                           texture2d<float, access::write> out [[texture(1)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if (outside(gid, out.get_width(), out.get_height())) { return; }
+    float2 uv = (float2(gid) + 0.5f) / float2(out.get_width(), out.get_height()), q = (uv - box.xy) / box.zw;
+    float a = whole.read(gid).x;
+    if (all(q >= 0.0f) && all(q <= 1.0f)) {
+        uint2 net = uint2(frame.xy), at = min(uint2(q * frame.zw), net - 1u);
+        float known = float(sure[at.y * net.x + at.x]);
+        float fine = known > 0.75f ? 1.0f : known < 0.25f ? 0.0f : lensMatte(matte, net, q * frame.zw);
+        // Kde výřez končí na kraji obrazu, tam se nepřechází.
+        float2 before = select(q / 0.08f, float2(1.0f), box.xy < 0.001f);
+        float2 after = select((1.0f - q) / 0.08f, float2(1.0f), box.xy + box.zw > 0.999f);
+        float2 inside = clamp(min(before, after), 0.0f, 1.0f);
+        a = mix(a, fine, smoothstep(0.0f, 1.0f, min(inside.x, inside.y)));
+    }
     out.write(float4(a), gid);
 }
 
@@ -198,7 +263,7 @@ kernel void lensAlphaClean(texture2d<float> raw [[texture(0)]],
                            texture2d<float> before [[texture(2)]],
                            texture2d<float> flow [[texture(3)]],
                            texture2d<float, access::write> out [[texture(4)]],
-                           constant float &steady [[buffer(1)]],
+                           constant float2 &amount [[buffer(1)]], // x = klid mezi snímky, y = síla čištění
                            uint2 gid [[thread_position_in_grid]]) {
     if (outside(gid, out.get_width(), out.get_height())) { return; }
     float2 size = float2(out.get_width(), out.get_height()), uv = (float2(gid) + 0.5f) / size;
@@ -206,7 +271,7 @@ kernel void lensAlphaClean(texture2d<float> raw [[texture(0)]],
     float d = away.sample(lensSmooth, uv, level(0.0f)).x;
     float dense = raw.sample(lensSmooth, uv, level(log2(0.034f * size.y))).x;
     dense = smoothstep(0.05f, 0.27f, dense);
-    float low = d > 0.0f ? 0.04f + 0.08f * d + 0.24f * (1.0f - dense) : 0.0f;
+    float low = d > 0.0f ? (0.04f + 0.08f * d + 0.24f * (1.0f - dense)) * amount.y : 0.0f, steady = amount.x;
     if (a > 0.0f && a < 1.0f) { a = clamp((a - low) / (0.97f - low), 0.0f, 1.0f); }
     if (steady > 0.0f) {
         // Vlasy se mezi snímky nesmějí třepat: malé rozdíly proti posunutému minulému snímku se zprůměrují.

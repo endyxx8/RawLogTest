@@ -5,6 +5,9 @@ import Foundation
 enum DemoLens {
     private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
+    /// Kde má figurína obličej. Vision ji za člověka nepovažuje, výřez hlavy by se jinak nevyzkoušel.
+    static var face: CGRect?
+
     /// Scéna: ohnisko 50 mm na kinofilmu, ostří na osobu ve vzdálenosti 2 m.
     static var scene: LensSettings {
         var lens = LensSettings()
@@ -64,7 +67,9 @@ enum DemoLens {
                 lines.append("\(name): CHYBA: \(error.localizedDescription)")
             }
         }
-        await job("hloubka", seconds: 0.2) { _ in }
+        await job("hloubka", seconds: 0.09) { _ in }
+        face = CGRect(x: 0.485, y: 0.246, width: 0.143, height: 0.349)
+        await job("hlava", seconds: 0.04) { _ in }
         await job("pozadi", seconds: 0.04) { $0.side = .back }
         await job("anamorfot_hloubka", seconds: 0.04) {
             $0.anamorphic = true
@@ -85,6 +90,7 @@ enum DemoLens {
         }
         await job("vse", seconds: 0.04, film: .mm35) { $0.anamorphic = true }
         await job("film", seconds: 0.04, film: .mm35) { $0.depth = false }
+        face = nil
         lines.append("KONEC ZKOUŠKY")
         try? lines.joined(separator: "\n").write(to: documents.appendingPathComponent("objektiv.txt"), atomically: true, encoding: .utf8)
     }

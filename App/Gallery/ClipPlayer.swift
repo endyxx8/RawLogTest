@@ -152,6 +152,7 @@ struct ClipPlayer: View {
     @StateObject private var playback = ClipPlayback()
     @Environment(\.verticalSizeClass) private var height
     @AppStorage("galleryLook") private var lastLook = ""
+    @State private var barHeight: CGFloat = 0
     @AppStorage("galleryLooksOpen") private var toolsOpen = true
     @AppStorage("galleryTool") private var tool = PlayerTool.looks
     /// Korekce, objektiv a střih. Ukládají se ke klipu po každé změně.
@@ -216,6 +217,7 @@ struct ClipPlayer: View {
                     topBar
                     Spacer()
                     bottomBar
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                 }
                 .padding()
             }
@@ -324,6 +326,8 @@ struct ClipPlayer: View {
                     })
             }
         }
+        // Otevřená nabídka obraz nezakryje, posune ho nad sebe. Na šířku by na to nebylo místo.
+        .padding(.bottom, toolsOpen && showControls && height != .compact ? barHeight + 40 : 0)
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }

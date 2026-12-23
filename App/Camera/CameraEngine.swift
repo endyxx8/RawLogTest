@@ -118,6 +118,10 @@ final class CameraEngine: NSObject, ObservableObject {
     let hardware = CameraHardware()
     let monitor = MonitorFeed()
     private let lensPreview = LiveLens()
+    /// Přes kameru je otevřená galerie.
+    private var resting = false
+    // Jen fronta `work`
+    private var skipped = false
     let scopes = ScopeMaker()
     let microphone = Microphone()
     let gyro = GyroRecorder()
@@ -330,7 +334,8 @@ final class CameraEngine: NSObject, ObservableObject {
         #endif
         let falloff = LensFalloffStore.load(lensKey)
         if falloff != lensFalloff { lensFalloff = falloff }
-        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white, film: settings.recordedFilm,
+        let next = Recipe(profile: settings.profile, frame: settings.frame, white: white,
+                          film: settings.lens.isOn ? .off : settings.film, // s objektivem přidá zrno až jeho náhled
                           denoise: settings.denoise, fixCorners: settings.fixCorners, mainLens: mainLens,
                           falloff: falloff)
         work.async { self.recipe = next }
@@ -345,6 +350,29 @@ final class CameraEngine: NSObject, ObservableObject {
             await previous?.value
             await action()
         }
+    }
+
+    /// Uspí kameru, dokud je přes ni otevřená galerie. Senzor ani GPU pak nehřejí a výkon zůstane pro přehrávání a export.
+    func rest(_ on: Bool) {
+        guard on != resting, !(on && isRecording) else { return }
+        resting = on
+        #if !targetEnvironment(simulator)
+        enqueue {
+            let session = self.hardware.session
+            if on {
+                _ = await self.stopStream()
+                try? await self.onSession { if session.isRunning { session.stopRunning() } }
+            } else {
+                try? await self.onSession { if !session.isRunning { session.startRunning() } }
+                await MainActor.run {
+                    self.applyExposure()
+                    self.applyWhite()
+                    self.applyFocus()
+                    self.startStreamIfNeeded()
+                }
+            }
+        }
+        #endif
     }
 
     /// Zastaví RAW, přenastaví kameru a zase spustí. Změny jdou po jedné za sebou.
@@ -388,7 +416,7 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func startStreamIfNeeded() {
-        guard phase == .ready, !streaming, let mode, isRecording || settings.monitor != .camera else { return }
+        guard phase == .ready, !streaming, !resting, let mode, isRecording || settings.monitor != .camera else { return }
         streaming = true
         hardware.streamer.start(
             mode: mode, pixelFormat: hardware.rawFormat,
@@ -825,7 +853,7 @@ final class CameraEngine: NSObject, ObservableObject {
     func toggleRecording() { isRecording ? stopRecording() : startRecording() }
 
     func startRecording() {
-        guard phase == .ready, !isRecording, !isSaving else { return }
+        guard phase == .ready, !isRecording, !isSaving, !resting else { return }
         refreshFreeSpace()
         if let freeMinutes, freeMinutes < 1 {
             say("Málo místa v telefonu")
@@ -1064,12 +1092,18 @@ final class CameraEngine: NSObject, ObservableObject {
         let exif = frame.metadata["{Exif}"] as? [String: Any]
         if let focal = (exif?["FocalLenIn35mmFilm"] as? NSNumber)?.doubleValue { lensPreview.setEquivalent(focal) }
         probe.look(at: frame.pixels, info: info, lens: exif?["LensModel"] as? String ?? "")
+        // Horký telefon mimo záznam: poloviční plynulost náhledu a bez zrna. Záznamu se to netýká.
+        let hot = take == nil && [.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
+        if hot {
+            skipped.toggle()
+            if skipped { return }
+        }
         // Při záznamu platí nastavení z jeho začátku.
         let corners = take?.settings.fixCorners ?? recipe.fixCorners
         let fixes = RawFixes(saturation: probe.saturation, noise: probe.noise,
                              corners: corners && (recipe.mainLens || recipe.falloff != nil),
-                             denoise: take?.settings.denoise ?? recipe.denoise,
-                             film: take?.settings.recordedFilm ?? recipe.film, falloff: recipe.falloff)
+                             denoise: take?.settings.denoise ?? (recipe.denoise && !hot),
+                             film: take?.settings.recordedFilm ?? (hot ? .off : recipe.film), falloff: recipe.falloff)
 
         guard gpuSlots.wait(timeout: .now()) == .success else { // dopočítá se jako vynechaný
             take?.busyGPU += 1

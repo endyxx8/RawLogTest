@@ -16,6 +16,7 @@ final class LiveLens: @unchecked Sendable {
     private var wish = Wish()
     private var busy = false
     private var failures = 0
+    private var lastStart = 0.0
     private let queue = DispatchQueue(label: "objektiv.nahled", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var renderer: LensRenderer?
 
@@ -47,9 +48,14 @@ final class LiveLens: @unchecked Sendable {
     func take(_ frame: MonitorFrame, time: Double, done: @escaping (MonitorFrame) -> Void) -> Bool {
         let (now, free) = locked { () -> (Wish, Bool) in
             let on = wish.settings.isOn && wish.allowed && failures < 3
-            guard on else { return (Wish(), false) }
-            defer { busy = true }
-            return (wish, !busy)
+            let heat = ProcessInfo.processInfo.thermalState
+            // Zahřátý telefon počítá objektiv jen dvanáctkrát za vteřinu, horký vůbec.
+            guard on, heat != .serious, heat != .critical else { return (Wish(), false) }
+            let clock = CACurrentMediaTime()
+            guard !busy, heat == .nominal || clock - lastStart > 0.08 else { return (wish, false) }
+            busy = true
+            lastStart = clock
+            return (wish, true)
         }
         guard now.settings.isOn else { return false }
         guard free else { return true }

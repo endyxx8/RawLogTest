@@ -71,6 +71,7 @@ struct CameraScreen: View {
         .onChange(of: engine.isRecording) { _, recording in
             if recording { closePanel() }
         }
+        .onChange(of: showLibrary) { _, open in engine.rest(open) }
         .onAppear {
             engine.start()
             #if targetEnvironment(simulator)

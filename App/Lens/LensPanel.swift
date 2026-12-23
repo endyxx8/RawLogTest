@@ -58,6 +58,11 @@ struct LensPanel: View {
                   action: { lens.aperture = $0 })
                 .accessibilityLabel("Clona")
             HStack(spacing: 8) {
+                Text("Jako").font(.system(size: 12)).foregroundStyle(Color(white: 0.7))
+                Chips(values: LensSettings.lenses, selected: lens.likeFocal, label: { $0 == 0 ? "Podle záběru" : "\(Int($0)) mm" },
+                      action: { lens.likeFocal = $0 })
+            }
+            HStack(spacing: 8) {
                 Text("Kde").font(.system(size: 12)).foregroundStyle(Color(white: 0.7))
                 Chips(values: BlurSide.allCases, selected: lens.side, label: { $0.rawValue }, action: { lens.side = $0 })
             }

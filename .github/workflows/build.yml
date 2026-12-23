@@ -28,9 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download modely -R "$GITHUB_REPOSITORY" -p modely.zip -D /tmp
+          gh release download modely -R "$GITHUB_REPOSITORY" -p modely2.zip -D /tmp
           mkdir -p App/Lens/Modely
-          unzip -q /tmp/modely.zip -d App/Lens/Modely
+          unzip -q /tmp/modely2.zip -d App/Lens/Modely
       - name: Test barevných výpočtů
         run: |
           swiftc -O App/Pipeline/ColorScience.swift App/Pipeline/Scopes.swift App/Pipeline/GreyCard.swift App/Gallery/FilmLook.swift App/Gallery/FilmLookTable.swift \
@@ -50,11 +50,13 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/RawLog.app Payload/
           zip -qry RawLog.ipa Payload
+      # Se sítěmi má skoro 200 MB, z pracovních větví by zaplnila úložiště.
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
         with:
           name: RawLog
           path: RawLog.ipa
-          retention-days: 3
+          retention-days: 1
           if-no-files-found: error
 
   # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
@@ -74,9 +76,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download modely -R "$GITHUB_REPOSITORY" -p modely.zip -D /tmp
+          gh release download modely -R "$GITHUB_REPOSITORY" -p modely2.zip -D /tmp
           mkdir -p App/Lens/Modely
-          unzip -q /tmp/modely.zip -d App/Lens/Modely
+          unzip -q /tmp/modely2.zip -d App/Lens/Modely
       - name: Sestavení a zkouška
         run: bash Tests/${{ inputs.cast == 'objektiv' && 'objektiv.sh' || 'simulator.sh' }}
       - uses: actions/upload-artifact@v4
