@@ -23,6 +23,8 @@ struct SlateButton: View {
 
 struct SlatePanel: View {
     @Binding var settings: CameraSettings
+    /// Otevře projekty se seznamem záběrů.
+    var openShots: (() -> Void)?
     @Environment(\.verticalSizeClass) private var height
     /// Klávesnice by lištu zakryla, proto se píše v okně.
     @State private var typing = false
@@ -35,7 +37,10 @@ struct SlatePanel: View {
                 Chips(values: [false, true], selected: settings.slate.on, label: { $0 ? "S klapkou" : "Bez klapky" },
                       action: { settings.slate.on = $0 })
                 if settings.slate.on { projectButton }
+                // Na výšku by se se zapnutou klapkou nevešel, je proto pod volbami.
+                if height == .compact || !settings.slate.on { shotsButton }
             }
+            if height != .compact && settings.slate.on { shotsButton }
             if settings.slate.on {
                 // Na šířku vedle sebe, aby lišta nezakryla celý obraz.
                 if height == .compact {
@@ -61,11 +66,27 @@ struct SlatePanel: View {
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .padding(.horizontal, 11)
-                .frame(minHeight: 34)
+                .frame(maxWidth: 140, minHeight: 34)
                 .background(Color.tile, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Projekt " + settings.slate.project)
+    }
+
+    @ViewBuilder private var shotsButton: some View {
+        if let openShots {
+            Button(action: openShots) {
+                Label("Záběry", systemImage: "list.clipboard")
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 11)
+                    .frame(minHeight: 34)
+                    .background(Color.tile, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Seznam záběrů")
+        }
     }
 
     @ViewBuilder private var steps: some View {

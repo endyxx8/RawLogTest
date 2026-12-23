@@ -182,5 +182,21 @@ let sheet = MetadataTable.csv(fixed: ["File Name"], optional: ["ISO", "Lens Type
                               rows: [["File Name": "a.mov", "ISO": "100"], ["File Name": "b, c.mov"]])
 check("tabulka: prázdný sloupec chybí", sheet == "\u{FEFF}File Name,ISO\r\na.mov,100\r\n\"b, c.mov\",\r\n")
 
+// Zpráva od kamery: projekt, scéna podle čísla, záběr a pokus
+var reportFacts = CameraFacts()
+reportFacts.fps = "25"
+reportFacts.add(iso: 200)
+let report = CameraReport.lines([
+    ReportClip(name: "b.mov", project: "Film", scene: "10", shot: 1, take: 2),
+    ReportClip(name: "a.mov", project: "Film", scene: "2", shot: 1, take: 1, good: true, facts: reportFacts),
+    ReportClip(name: "c.mov"),
+], title: "Film", date: Date(timeIntervalSince1970: 0), zone: TimeZone(identifier: "UTC")!)
+check("zpráva od kamery: pořadí", report.map { $0.text } == [
+    "Zpráva od kamery: Film", "1. 1. 1970 0:00:00, klipů: 3", "Projekt Film", "Scéna 2", "Záběr 1",
+    "Pokus 1 · dobrý · a.mov", "ISO 200 · 25 fps", "Scéna 10", "Záběr 1", "Pokus 2 · b.mov",
+    "Bez projektu", "Bez klapky", "Klip · c.mov",
+])
+check("pokusy česky", [0, 1, 3, 5].map { Shot.takesText($0) } == ["Zatím bez pokusu", "1 pokus", "3 pokusy", "5 pokusů"])
+
 print(failures == 0 ? "Všechny testy prošly" : "Selhalo testů: \(failures)")
 exit(failures == 0 ? 0 : 1)

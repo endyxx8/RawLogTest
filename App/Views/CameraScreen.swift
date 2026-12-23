@@ -29,6 +29,7 @@ struct CameraScreen: View {
     @State private var clean = false
     @State private var showSettings = false
     @State private var showLibrary = false
+    @State private var showShots = false
     @State private var focusPoint: CGPoint?
     @State private var focusID = 0
 
@@ -54,7 +55,7 @@ struct CameraScreen: View {
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .alert("Zachráněný klip", isPresented: Binding(
-            get: { engine.rescued != nil && !showLibrary && !showSettings },
+            get: { engine.rescued != nil && !showLibrary && !showSettings && !showShots },
             set: { if !$0 { engine.rescued = nil } })) {
             Button("Otevřít galerii") {
                 engine.rescued = nil
@@ -66,6 +67,7 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView(engine: engine) }
         .sheet(isPresented: $showLibrary) { LibraryView(engine: engine) }
+        .sheet(isPresented: $showShots) { ProjectsView(engine: engine) }
         .onChange(of: engine.isRecording) { _, recording in
             if recording { closePanel() }
         }
@@ -84,6 +86,7 @@ struct CameraScreen: View {
                 panel = .ghost
             }
             if name.hasSuffix("clean") { clean = true }
+            if name.hasSuffix("shotlist") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showShots = true } }
             if name.hasSuffix("greycard") { panel = .white }
             if name.hasSuffix("focus") {
                 engine.setFocus(.manual(0.2))
@@ -134,6 +137,10 @@ struct CameraScreen: View {
                 Group {
                     // Zůstává i v čistém režimu, stejně jako mřížka a výřez.
                     if ghost.on { GhostOverlay(engine: engine, ghost: ghost, width: width, height: height) }
+                    if !engine.loupe {
+                        BoardOverlay(shotID: engine.settings.slate.on ? engine.settings.slate.shotID : nil,
+                                     width: width, height: height)
+                    }
                     if engine.settings.guide {
                         GuideOverlay(aspect: engine.settings.guideAspect, dim: engine.settings.guideDim,
                                      line: engine.settings.guideLine)
@@ -172,7 +179,15 @@ struct CameraScreen: View {
                         .padding(8)
                 }
             }
-            .overlay(alignment: .bottomLeading) { if !clean && panel == nil { cornerButtons(tall: upright).padding(8) } }
+            .overlay(alignment: .bottomLeading) {
+                if !clean && panel == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ActiveShotStrip(engine: engine) { showShots = true }
+                        cornerButtons(tall: upright)
+                    }
+                    .padding(8)
+                }
+            }
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
             .overlay(alignment: .bottom) { openPanel }
             .overlay { phaseCover }
@@ -621,7 +636,7 @@ struct CameraScreen: View {
                 case .guide: GuidePanel(settings: $engine.settings)
                 case .view: ViewPanel(engine: engine)
                 case .presets: PresetsPanel(engine: engine) { closePanel() }
-                case .slate: SlatePanel(settings: $engine.settings)
+                case .slate: SlatePanel(settings: $engine.settings) { showShots = true }
                 case .ghost: GhostPanel(ghost: ghost)
                 }
                 Button { closePanel() } label: {

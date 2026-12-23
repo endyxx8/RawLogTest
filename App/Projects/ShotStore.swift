@@ -111,9 +111,9 @@ final class ShotStore: ObservableObject {
         change(id) { $0.shots += shots.map { Self.cleaned($0) } }
     }
 
+    /// Při psaní se text nečistí, jinak by prázdné pole hned skočilo na 1. Vyčistí se po zavření úprav.
     func update(_ shot: Shot) {
-        let clean = Self.cleaned(shot)
-        changeShot(shot.id) { $0 = clean }
+        changeShot(shot.id) { $0 = shot }
     }
 
     func deleteShot(_ id: UUID) {

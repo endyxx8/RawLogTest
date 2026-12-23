@@ -8,6 +8,7 @@ struct LibraryView: View {
     @State private var exporting: PlayableClip?
     @State private var deleting: URL?
     @State private var describing: PlayableClip?
+    @State private var inspecting: PlayableClip?
     @State private var onlyGood = false
     @ObservedObject var notes = ClipNotes.shared
 
@@ -44,10 +45,14 @@ struct LibraryView: View {
                             }
                             .swipeActions(edge: .leading) {
                                 Button("Poznámka") { describing = PlayableClip(url: url) }.tint(.orange)
+                                Button("Údaje") { inspecting = PlayableClip(url: url) }.tint(.gray)
                             }
                             .contextMenu {
                                 Button("Hodnocení a poznámka", systemImage: "square.and.pencil") {
                                     describing = PlayableClip(url: url)
+                                }
+                                Button("Údaje o kameře", systemImage: "camera.badge.ellipsis") {
+                                    inspecting = PlayableClip(url: url)
                                 }
                                 Button("Exportovat video", systemImage: "film") {
                                     exporting = PlayableClip(url: url)
@@ -79,6 +84,7 @@ struct LibraryView: View {
             }
             .fullScreenCover(item: $playing) { ClipPlayer(engine: engine, url: $0.url) }
             .sheet(item: $describing) { ClipNoteSheet(name: $0.url.lastPathComponent) }
+            .sheet(item: $inspecting) { CameraFactsSheet(name: $0.url.lastPathComponent) }
             .sheet(item: $exporting) { ExportSheet(url: $0.url, hasLUT: engine.lutName != nil,
                                                                 look: .last(for: $0.url, lut: engine.lutName != nil)) }
             .onAppear {

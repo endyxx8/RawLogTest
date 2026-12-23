@@ -47,6 +47,16 @@ struct Shot: Codable, Equatable, Identifiable {
 
     var label: String { "\(scene)/\(number)" }
 
+    /// Česky: 1 pokus, 2 až 4 pokusy, 5 pokusů.
+    static func takesText(_ count: Int) -> String {
+        switch count {
+        case 0: return "Zatím bez pokusu"
+        case 1: return "1 pokus"
+        case 2...4: return "\(count) pokusy"
+        default: return "\(count) pokusů"
+        }
+    }
+
     /// Velikost a popis na jeden řádek.
     var summary: String {
         let parts = [size?.title ?? "", text].filter { !$0.isEmpty }
