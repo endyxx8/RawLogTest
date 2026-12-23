@@ -26,6 +26,13 @@ struct ClipNote: Codable, Equatable {
     var look: String?
     /// Klip šel rovnou do Fotek, v aplikaci soubor není.
     var inPhotos: Bool?
+    /// Záběr ze seznamu, ke kterému klip patří.
+    var shotID: UUID?
+    /// Popis a velikost záběru v době natočení. Zůstanou, i když se seznam později smaže.
+    var shotText: String?
+    var shotSize: String?
+    /// Nastavení kamery při záznamu.
+    var camera: CameraFacts?
 
     /// Údaje z klapky na jeden řádek, nil = klip se točil bez ní.
     var slateText: String? {
@@ -67,9 +74,12 @@ final class ClipNotes: ObservableObject {
         get { all[name] ?? ClipNote() }
         set {
             let next: ClipNote? = newValue == ClipNote() ? nil : newValue
-            guard all[name] != next else { return }
+            let old = all[name]
+            guard old != next else { return }
             all[name] = next
             save()
+            // Dobrý pokus znamená hotový záběr, ať se hvězdička dá kdekoli.
+            if let id = next?.shotID, next?.rating == .good, old?.rating != .good { ShotStore.shared.setDone(id, true) }
         }
     }
 
@@ -90,27 +100,28 @@ final class ClipNotes: ObservableObject {
         let names = Set(clips.map { $0.lastPathComponent } + elsewhere)
         // První sloupec je schválně nejméně důležitý: kdyby si program neporadil se značkou UTF-8
         // na začátku souboru, nepozná jen jeho, a názvy souborů budou v pořádku.
-        var rows: [[String]] = [["Production Name", "File Name", "Scene", "Shot", "Take", "Good Take", "Comments"]]
-        for name in names.sorted(by: { ClipName.sortKey($0) < ClipName.sortKey($1) }) { rows.append(row(name)) }
-        let lines = rows.map { row in row.map { Self.quoted($0) }.joined(separator: ",") }
-        return "\u{FEFF}" + lines.joined(separator: "\r\n") + "\r\n"
+        let fixed = ["Production Name", "File Name", "Scene", "Shot", "Take", "Good Take", "Comments"]
+        let rows = names.sorted(by: { ClipName.sortKey($0) < ClipName.sortKey($1) }).map { row($0) }
+        return MetadataTable.csv(fixed: fixed, optional: ["Description", "Keywords"] + CameraFacts.davinciColumns,
+                                 rows: rows)
     }
 
-    private func row(_ name: String) -> [String] {
+    private func row(_ name: String) -> [String: String] {
         let clip = self[name]
-        let shot = clip.shot.map { "\($0)" } ?? "", take = clip.take.map { "\($0)" } ?? ""
-        let good = clip.rating == .good ? "1" : ""
         var comments: [String] = []
         if clip.rating == .bad { comments.append("Špatný záběr") }
         if let note = clip.note { comments.append(note) }
         if let look = clip.look { comments.append("Vzhled: \(look)") }
-        return [clip.project ?? "", name, clip.scene ?? "", shot, take, good, comments.joined(separator: " · ")]
-    }
-
-    private static func quoted(_ text: String) -> String {
-        // Nový řádek uvnitř pole zvládne málokterý program.
-        let line = text.components(separatedBy: .newlines).joined(separator: " ")
-        guard line.contains(",") || line.contains("\"") else { return line }
-        return "\"" + line.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        var row = clip.camera?.davinci ?? [:]
+        row["Production Name"] = clip.project
+        row["File Name"] = name
+        row["Scene"] = clip.scene
+        row["Shot"] = clip.shot.map { "\($0)" }
+        row["Take"] = clip.take.map { "\($0)" }
+        row["Good Take"] = clip.rating == .good ? "1" : nil
+        row["Comments"] = comments.joined(separator: " · ")
+        row["Description"] = clip.shotText
+        row["Keywords"] = clip.shotSize
+        return row
     }
 }

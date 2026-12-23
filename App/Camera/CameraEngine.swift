@@ -20,6 +20,10 @@ private final class Take {
     var noBuffer = 0
     var error: Error?
     var notes: [String] = []
+    /// Údaje o kameře pro galerii. Měřené hodnoty se berou jen z některých snímků.
+    var facts = CameraFacts()
+    var nextFacts = 0
+    var lensLabel: String?
 
     init(settings: CameraSettings, rotation: CGFloat, audioSettings: [String: Any]?) {
         self.settings = settings
@@ -732,6 +736,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
         let next = Take(settings: settings, rotation: CGFloat(quarterTurns) * .pi / 2,
                         audioSettings: settings.recordAudio ? audioSettings : nil)
+        next.lensLabel = lens?.label
         work.async { self.take = next }
         work.asyncAfter(deadline: .now() + 6) {
             if self.take === next, next.start == nil { self.fail(next, SimpleError("Z kamery nechodí RAW snímky")) }
@@ -837,8 +842,13 @@ final class CameraEngine: NSObject, ObservableObject {
             ClipNotes.shared.remove(name)
             return
         }
-        guard slate.on else { return }
+        var facts = take.facts
+        facts.missing = take.missing
+        facts.timecode = take.recorder?.startTimecode
+        ClipNotes.shared[name].camera = facts
         if inPhotos { ClipNotes.shared[name].inPhotos = true }
+        guard slate.on else { return }
+        if let id = slate.shotID { ShotStore.shared.took(id, take: slate.take) }
         settings.slate.advance(past: slate.note)
     }
 
@@ -934,6 +944,10 @@ final class CameraEngine: NSObject, ObservableObject {
             let elapsed = (frame.time - (take.start ?? frame.time)).seconds
             index = Int((elapsed / take.settings.rate.duration.seconds).rounded())
             guard index > take.lastIndex else { return }
+            if index >= take.nextFacts {
+                take.nextFacts = index + 6
+                take.facts.watch(frame.metadata, info: info, white: recipe.white)
+            }
         }
 
         let exif = frame.metadata["{Exif}"] as? [String: Any]
@@ -1031,7 +1045,7 @@ final class CameraEngine: NSObject, ObservableObject {
             let text = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             take.notes.append("  \(key) = \(text.prefix(220))")
         }
-        let recorder = try ClipRecorder(
+        let recorder = try ClipRecorder.make(
             // Název je ve Fotkách vidět vždycky, proto je v něm i křivka.
             url: Self.folder.appendingPathComponent(
                 ClipName.make(stamp: Self.stamp(), slate: s.slate, profile: s.profile)), codec: s.codec,
@@ -1042,11 +1056,14 @@ final class CameraEngine: NSObject, ObservableObject {
                 + (s.film == .off ? "" : ", film: \(s.film.rawValue)")),
             audioSettings: take.audioSettings)
         take.recorder = recorder
+        take.facts = CameraFacts.start(s, lens: take.lensLabel, width: width, height: height, metadata: frame.metadata)
+        take.facts.watch(frame.metadata, info: info, white: recipe.white)
         // Hned, aby údaje zůstaly i klipu zachráněnému po pádu. Vzhled z náhledu pak použije galerie.
         var note = s.slate.on ? s.slate.note : ClipNote()
         if s.monitor == .film { note.look = s.look }
+        note.camera = take.facts
         let name = recorder.url.lastPathComponent, final = note
-        ui { ClipNotes.shared[name] = final }
+        ui { ClipNotes.shared[name] = ShotStore.shared.describe(final) }
         writing.async { self.audioTarget = recorder }
     }
 
@@ -1170,6 +1187,9 @@ final class CameraEngine: NSObject, ObservableObject {
                 lines.append("V souboru nic čitelného není")
             }
             let final = lines
+            var found: String?
+            if length != nil { found = await TimecodeTrack.read(url) }
+            let timecode = found
             var text = "Minulé natáčení se přerušilo hned na začátku, klip se zachránit nepodařilo."
             if let length {
                 let time = String(format: "%d:%02d", Int(length) / 60, Int(length) % 60)
@@ -1181,6 +1201,9 @@ final class CameraEngine: NSObject, ObservableObject {
                 ClipRescue.close(url)
                 self.rescued = summary
                 if length != nil { self.settings.slate.advance(past: ClipNotes.shared[url.lastPathComponent]) }
+                if let timecode, ClipNotes.shared[url.lastPathComponent].camera != nil {
+                    ClipNotes.shared[url.lastPathComponent].camera?.timecode = timecode
+                }
                 self.addToReport(final)
                 self.refreshClips()
             }
