@@ -7,7 +7,12 @@ on:
         description: Co se má zkoušet
         type: choice
         default: vse
-        options: [vse, objektiv]
+        options: [vse, objektiv, preklad]
+      mac:
+        description: Na jakém Macu (Intel má vlastní frontu)
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-26-intel]
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ jobs:
   # Sestavení pro telefon a zkouška v simulátoru na sobě nezávisí, běží proto vedle sebe.
   ipa:
     if: inputs.cast != 'objektiv'
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -62,7 +67,7 @@ jobs:
 
   # Minuty na Macu jsou drahé, větve se proto jen překládají a zkouší se až hlavní větev.
   simulator:
-    if: ${{ !failure() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !failure() && !cancelled() && inputs.cast != 'preklad' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     # Zkouška samotného objektivu nepotřebuje IPA.
     needs: ipa
     runs-on: macos-26
