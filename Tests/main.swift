@@ -497,6 +497,14 @@ check("široký obraz: 2,39:1 přes celou šířku", scopeLens.wideCrop(width: 4
 check("široký obraz: na výšku se neořezává", scopeLens.wideCrop(width: 3024, height: 4032) == nil)
 check("široký obraz: rozostření delšího objektivu", close(scopeLens.strength(equivalent: 26), scopeLens.squeeze, 1e-9))
 
+var puller = FocusPuller()
+_ = puller.follow(1, time: 0, sure: false)
+for i in 1...12 { _ = puller.follow(3, time: Double(i) / 24, sure: false) }
+check("ostřič: kolemjdoucí ho nerozhodí", puller.value == 1)
+_ = puller.follow(1.02, time: 0.6, sure: false)
+for i in 15...80 { _ = puller.follow(3, time: Double(i) / 24, sure: false) }
+check("ostřič: co zůstane, na to přeostří", abs((puller.value ?? 0) - 3) < 0.8)
+
 // Korekce klipu
 var warmer = ClipGrade()
 check("korekce: neutrální nic nemění", (0..<20).allSatisfy {

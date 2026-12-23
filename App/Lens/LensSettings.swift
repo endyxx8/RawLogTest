@@ -263,6 +263,39 @@ enum LensOptics {
     }
 }
 
+/// Ostřič u kamery. Sleduje plynule a nepřeskočí na každého, kdo projde před tím, na co se ostří.
+struct FocusPuller {
+    /// Jak dlouho vydrží, než uvěří, že se má ostřit jinam.
+    static let patience = 0.8
+    private(set) var value: Float?
+    private var doubt: Double?
+
+    /// `sure` = ostří se na obličej, který je opravdu vidět, tam není co ověřovat.
+    mutating func follow(_ wanted: Float, time: Double, sure: Bool) -> Float {
+        guard let now = value else {
+            value = wanted
+            return wanted
+        }
+        var speed: Float = 0.2
+        if abs(wanted - now) > 0.25 * max(wanted, 0.1) {
+            let since = doubt ?? time
+            doubt = since
+            speed = sure ? 0.35 : time - since < Self.patience ? 0 : 0.15
+        } else {
+            doubt = nil
+        }
+        let next = now + (wanted - now) * speed
+        value = next
+        return next
+    }
+
+    /// Přeostření podle klíčů jede přesně, bez čekání.
+    mutating func set(_ exact: Float) {
+        value = exact
+        doubt = nil
+    }
+}
+
 /// Odlesky anamorfotu. Hodnoty vyšly z maticového výpočtu objektivu s válcovým nástavcem 2×: světlo odražené mezi
 /// dvěma válcovými plochami zůstane svisle ostré a vodorovně se rozleje do pruhu.
 enum LensFlare {

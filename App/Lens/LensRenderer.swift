@@ -93,7 +93,7 @@ final class LensRenderer {
     private var lastTime: Double?
     private var lastDepth: Plane?
     private var lastGray: CVPixelBuffer?
-    private var lastFocus: Float?
+    private var puller = FocusPuller()
     private var lastFar: Float?
     private var lastScale: Double?
     private var lastPeak: Float?
@@ -129,7 +129,7 @@ final class LensRenderer {
         lastTime = nil
         lastDepth = nil
         lastGray = nil
-        lastFocus = nil
+        puller = FocusPuller()
         lastFar = nil
         lastScale = nil
         lastPeak = nil
@@ -454,11 +454,10 @@ final class LensRenderer {
         if plan.share < 1 {
             let from = target(plan.from)
             value = from.value + (to.value - from.value) * Float(plan.share)
-        } else if let lastFocus {
-            // Ostřič sleduje plynule, nereaguje na každé zachvění.
-            value = lastFocus + (to.value - lastFocus) * (abs(to.value - lastFocus) > 0.25 * max(to.value, 0.1) ? 0.35 : 0.2)
+            puller.set(value)
+        } else {
+            value = puller.follow(to.value, time: time, sure: to.face != nil)
         }
-        lastFocus = value
 
         // Síť zná jen poměry. Skutečné měřítko dá velikost obličeje, nebo vzdálenost zadaná ručně.
         var scale = lastScale
