@@ -22,7 +22,7 @@ jobs:
       - run: pip install -q "coremltools==9.0" "transformers==4.57.*" "numpy<2.3" pillow
       - run: python Tools/modely.py
       - run: |
-          zip -qry modely.zip *.mlpackage
-          ls -la modely.zip
+          zip -qry modely2.zip *.mlpackage
+          ls -la modely2.zip
           gh release view modely >/dev/null 2>&1 || gh release create modely --title "Modely" --notes "Převedené modely pro sestavení."
-          gh release upload modely modely.zip --clobber
+          gh release upload modely modely2.zip --clobber
